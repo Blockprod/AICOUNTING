@@ -389,6 +389,45 @@ class TestAPI:
         text = fec.content.decode("utf-8-sig")
         assert text.splitlines()[0].count("\t") == 16              # 17 colonnes
 
+    def test_validate_frontend_payload(self, client):
+        """Rejoue le payload EXACT de frontend/src/lib/api.ts ::
+        validateTransactions() — items enrichis (date/libelle/debit/credit),
+        SANS champ 'source'. Le backend doit créer les écritures (bug
+        précédent : entries_created=0 car seuls les champs 'source' étaient
+        exploités)."""
+        engine = get_engine()
+        engine.reset()
+        payload = {
+            "transactions": [
+                {"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON",
+                 "debit": 120.0, "credit": 0.0, "compte_pcg": "607"},
+                {"id": 2, "date": "2025-03-08",
+                 "libelle": "VIREMENT CLIENT FACTURE 2025-045",
+                 "debit": 0.0, "credit": 1500.0, "compte_pcg": "707"},
+            ]
+        }
+        r = client.post("/api/v1/transactions/validate", json=payload)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["entries_created"] >= 2          # le bug actuel donne 0
+        assert body["journal_balanced"] is True
+
+        bal = client.get("/api/v1/balance").json()
+        assert bal["balance"]["balanced"] is True
+
+        fec = client.get("/api/v1/export/fec")
+        assert fec.status_code == 200
+        assert len(fec.content) > 0
+        text = fec.content.decode("utf-8-sig")
+        lines = [l for l in text.splitlines() if l.strip()][1:]  # hors en-tête
+        total_debit = total_credit = 0.0
+        for line in lines:
+            cols = line.split("\t")
+            assert len(cols) == 17
+            total_debit += float(cols[9].replace(",", "."))   # MontantDebit
+            total_credit += float(cols[10].replace(",", "."))  # MontantCredit
+        assert round(total_debit, 2) == round(total_credit, 2)   # ΣD == ΣC
+
     def test_documents_endpoints(self, client):
         for path in ("/api/v1/documents/balance-sheet",
                      "/api/v1/documents/income-statement"):
