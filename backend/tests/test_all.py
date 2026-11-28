@@ -194,7 +194,9 @@ class TestFEC:
 
     def test_structure_17_colonnes_tab(self):
         fec = FECGenerator().generate(self.make_engine())
-        lines = fec.strip().split("\n")
+        # splitlines() gère \r\n / \n / \r ; pas de strip() pour ne pas
+        # rogner les 3 dernières colonnes vides (Lettre...NumCheque).
+        lines = [ln for ln in fec.splitlines() if ln != ""]
         assert lines[0].split("\t") == FEC_COLUMNS
         assert len(FEC_COLUMNS) == 17
         for row in lines[1:]:
@@ -207,12 +209,17 @@ class TestFEC:
 
     def test_dates_jjmmaaaa(self):
         fec = FECGenerator().generate(self.make_engine())
-        rows = [r.split("\t") for r in fec.strip().split("\n")[1:]]
+        rows = [r.split("\t") for r in [ln for ln in fec.splitlines() if ln != ""][1:]]
         assert all(len(r[3]) == 8 and r[3].isdigit() for r in rows)
         assert rows[0][3] == "01032025"
 
     def test_fec_equilibre_et_validation(self):
         fec = FECGenerator().generate(self.make_engine())
+        # NB : ne PAS appeler fec.strip() avant validate() : str.strip()
+        # rogne les tabulations finales des 3 dernières colonnes vides
+        # (BaseObligationsDeclarees, DateCheque, NumCheque) de la derniere
+        # ligne -> fausse erreur "14 colonnes au lieu de 17".
+        # validate() utilise splitlines() et gere deja \r\n / \n / \r.
         v = FECGenerator.validate(fec)
         assert v["ok"], v["erreurs"]
         assert v["total_debit"] == v["total_credit"]
@@ -220,7 +227,7 @@ class TestFEC:
 
     def test_piece_justificative_non_vide(self):
         fec = FECGenerator().generate(self.make_engine())
-        rows = [r.split("\t") for r in fec.strip().split("\n")[1:]]
+        rows = [r.split("\t") for r in [ln for ln in fec.splitlines() if ln != ""][1:]]
         assert all(r[4] for r in rows)
 
 
@@ -300,7 +307,10 @@ class TestInpiDocuments:
         assert "RGPD" in html
 
     def test_pdf_export_si_weasyprint(self):
-        pytest.importorskip("weasyprint")
+        try:
+            import weasyprint  # noqa: F401
+        except (OSError, ImportError):
+            pytest.skip("GTK3 non installé sur ce système")
         from app.services.inpi_documents import html_to_pdf
         pdf = html_to_pdf(render_bilan(self.bilan, self.COMPANY, self.FY))
         assert pdf.startswith(b"%PDF")
@@ -396,7 +406,10 @@ class TestAPI:
         assert "CONFIDENTIEL" in r.text
 
     def test_document_pdf_format(self, client):
-        pytest.importorskip("weasyprint")
+        try:
+            import weasyprint  # noqa: F401
+        except (OSError, ImportError):
+            pytest.skip("GTK3 non installé sur ce système")
         r = client.get("/api/v1/documents/balance-sheet?format=pdf")
         assert r.status_code == 200
         assert r.content.startswith(b"%PDF")
