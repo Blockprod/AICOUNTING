@@ -1,0 +1,15 @@
+# AICOUNTING backend — Phases 1 & 2 (existantes, conservées)
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+httpx
+pandas
+numpy
+ollama
+python-dotenv
+
+# Phase 3 — Documents INPI (AJOUT)
+jinja2
+weasyprint
+pytest

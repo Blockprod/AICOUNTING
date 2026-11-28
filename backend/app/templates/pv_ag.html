@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Procès-verbal d'AGO - {{ company.get('name', '[NOM_SOCIETE]') }}</title>
+<style>
+  @page { size: A4 portrait; margin: 20mm; }
+  body { font-family: "Times New Roman", Georgia, serif; color: #111; font-size: 12.5px;
+         line-height: 1.6; margin: 0; text-align: justify; }
+  h1 { font-size: 15px; text-align: center; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 2px; }
+  .doc-header { text-align: center; margin-bottom: 18px; }
+  .doc-header strong { font-size: 14px; }
+  .ref { float: right; font-size: 10px; color: #555; }
+  h2 { font-size: 13px; text-transform: uppercase; border-bottom: 1px solid #333; padding-bottom: 2px; margin-top: 18px; }
+  .resolution { margin: 12px 0; }
+  .resolution .titre { font-weight: bold; text-transform: uppercase; font-size: 12px; }
+  table.affect { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12px; }
+  table.affect th, table.affect td { border: 1px solid #888; padding: 5px 8px; }
+  table.affect td.num { text-align: right; white-space: nowrap; }
+  .sign-block { margin-top: 34px; display: flex; justify-content: space-between; }
+  .sign { width: 45%; text-align: center; font-size: 11px; }
+  .sign .line { border-top: 1px solid #333; margin-top: 55px; padding-top: 4px; }
+  .mentions { margin-top: 26px; font-size: 10px; color: #444; border-top: 1px dashed #999; padding-top: 8px; }
+  @media print { body { font-size: 11.5px; } .no-print { display: none; } }
+</style>
+</head>
+<body>
+  <div class="ref">PV n° {{ company.get('pv_number', '____') }} — {{ today | frdate }}</div>
+  <h1>Procès-verbal de l'assemblée générale ordinaire annuelle</h1>
+  <div class="doc-header">
+    <strong>{{ company.get('name', '[NOM_SOCIETE]') }}</strong><br>
+    {{ company.get('legal_form', 'SARL') }} au capital de {{ company.get('capital', '') | amount }}<br>
+    SIREN : {{ company.get('siren', '[SIREN]') }} — Siège social : {{ company.get('address', '[ADRESSE]') }}<br>
+    Exercice clos le {{ fiscal_year.get('end', '[EXERCICE]') | frdate }}
+  </div>
+
+  <p>L'an {{ fiscal_year.get('end', today.year) | string if fiscal_year.get('end') is string else today.year }},
+  le {{ (fiscal_year.get('meeting_date') or today) | frdate }},
+  les associés de la société <strong>{{ company.get('name', '[NOM_SOCIETE]') }}</strong> se sont réunis en
+  assemblée générale ordinaire annuelle sur convocation de la gérance, au siège social, à la date prévue,
+  conformément aux statuts et aux dispositions des articles L.223-18 et suivants du Code de commerce.</p>
+
+  <h2>Exposé de la situation</h2>
+  {% if pv_prose %}
+  <div class="llm-prose">{{ pv_prose | safe }}</div>
+  {% else %}
+  <p>Le(s) gérant(s) expose(nt) que les comptes annuels de l'exercice clos le
+  {{ fiscal_year.get('end', '[EXERCICE]') | frdate }} — savoir le bilan, le compte de résultat et l'annexe —
+  ont été arrêtés et présentés à l'assemblée, et qu'ils font apparaître les informations suivantes :</p>
+  <ul>
+    <li>Résultat net de l'exercice ([RESULTAT_NET]) : <strong>{{ resultat_net | amount }}</strong></li>
+    {% if capitaux_propres is not none %}
+    <li>Capitaux propres ([CAPITAUX_PROPRES]) : <strong>{{ capitaux_propres | amount }}</strong></li>
+    {% endif %}
+  </ul>
+  <p>Aucune observation n'a été formulée quant à l'exposition faite par la gérance. Le rapport sur les
+  conventions réglementées, s'il échet, a été mis à la disposition des associés dans les délais légaux.</p>
+  {% endif %}
+
+  <h2>Ordre du jour</h2>
+  <ol>
+    <li>Approbation des comptes annuels de l'exercice clos le {{ fiscal_year.get('end', '[EXERCICE]') | frdate }} ;</li>
+    <li>Affectation et répartition du résultat de l'exercice ;</li>
+    <li>Powvoirs pour l'accomplissement des formalités.</li>
+  </ol>
+
+  <h2>Première résolution — Approbation des comptes annuels</h2>
+  <div class="resolution">
+    <p>L'assemblée générale, après avoir pris connaissance de la situation de la société,
+    <strong>approuve</strong> les comptes annuels de l'exercice clos le
+    {{ fiscal_year.get('end', '[EXERCICE]') | frdate }} tels qu'ils ont été présentés, comportant les mentions
+    ci-après : bilan ([TOTAL_BILAN]), compte de résultat faisant apparaître un
+    <strong>résultat net de {{ resultat_net | amount }}</strong>, ainsi que l'annexe le cas échéante.
+    Cette approbation emporte quitus de la gestion du ou des gérants pour l'exercice écoulé.</p>
+  </div>
+
+  <h2>Deuxième résolution — Affectation du résultat</h2>
+  <div class="resolution">
+    <p>L'assemblée générale décide d'affecter le résultat net de l'exercice, soit
+    <strong>{{ resultat_net | amount }}</strong>, de la manière suivante :</p>
+    <table class="affect">
+      <thead><tr><th>Poste d'affectation</th><th>Montant</th></tr></thead>
+      <tbody>
+      {% for a in affectations %}
+        <tr><td>{{ a.label }}</td><td class="num">{{ a.amount | amount }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p>Conformément aux dispositions de l'article 243 bis du Code général des impôts, les associés sont
+    informés que les distributions de revenus éligibles à l'abattement de 40 % se sont élevées, au titre des
+    trois exercices précédents, aux montants indiqués le cas échéant dans le rapport de gestion.
+    Aucune distribution n'a été mise en paiement au titre des exercices antérieurs sauf mention contraire.</p>
+  </div>
+
+  <h2>Troisième résolution — Pouvoirs pour formalités</h2>
+  <div class="resolution">
+    <p>L'assemblée générale confère tous pouvoirs au porteur d'une copie ou d'un expédition du présent
+    procès-verbal pour accomplir toutes les formalités légales de dépôt et de publicité auprès du greffe
+    du tribunal de commerce compétent, notamment en application des articles L.232-21 et R.232-22 et
+    suivants du Code de commerce.</p>
+  </div>
+
+  <p style="margin-top:16px;">L'ordre du jour étant épuisé et plus personne ne demandant la parole,
+  la séance est levée. Le présent procès-verbal a été signé par le(s) gérant(s) et, le cas échéant,
+  par un secrétaire de séance désigné par l'assemblée.</p>
+
+  <div class="sign-block">
+    <div class="sign"><div class="line">Le(s) gérant(s) — mention « Lu et approuvé »</div></div>
+    <div class="sign"><div class="line">Le secrétaire de séance — mention « Lu et approuvé »</div></div>
+  </div>
+
+  <div class="mentions">
+    Documents joints : bilan, compte de résultat et annexe de l'exercice clos le
+    {{ fiscal_year.get('end', '[EXERCICE]') | frdate }}. Dépôt au greffe dans les conditions des
+    articles L.123-22 et L.232-26 du Code de commerce. [NOM_SOCIETE] — [SIREN].
+  </div>
+</body>
+</html>

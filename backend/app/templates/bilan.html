@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Bilan - {{ company.get('name', '[NOM_SOCIETE]') }}</title>
+<style>
+  @page { size: A4 portrait; margin: 18mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Times New Roman", Georgia, serif; color: #1a1a1a; font-size: 12px; margin: 0; }
+  h1 { font-size: 17px; text-align: center; text-transform: uppercase; letter-spacing: 1px; margin: 4px 0 2px; }
+  .company { text-align: center; margin-bottom: 2px; }
+  .company strong { font-size: 14px; }
+  .meta { text-align: center; color: #444; margin-bottom: 14px; font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+  th, td { border: 1px solid #999; padding: 5px 8px; }
+  thead th { background: #f0f0f0; text-transform: uppercase; font-size: 11px; letter-spacing: .5px; }
+  td.num { text-align: right; white-space: nowrap; width: 22%; font-variant-numeric: tabular-nums; }
+  tr.section td { background: #e8e8e8; font-weight: bold; text-transform: uppercase; font-size: 11px; }
+  tr.total td { font-weight: bold; border-top: 2px solid #333; background: #fafafa; }
+  .wrap { display: flex; gap: 14px; }
+  .col { flex: 1; }
+  .footer { margin-top: 16px; font-size: 10px; color: #555; display: flex; justify-content: space-between; }
+  @media print { body { font-size: 11px; } .no-print { display: none; } }
+</style>
+</head>
+<body>
+  <h1>Bilan</h1>
+  <div class="company">
+    <strong>{{ company.get('name', '[NOM_SOCIETE]') }}</strong><br>
+    {{ company.get('legal_form', '') }} au capital de {{ company.get('capital', '') | amount }}<br>
+    SIREN : {{ company.get('siren', '[SIREN]') }}{% if company.get('address') %} — {{ company.address }}{% endif %}
+  </div>
+  <div class="meta">
+    Exercice clos le {{ fiscal_year.get('end', '[EXERCICE]') | frdate }}
+    — Montants exprimés en euros
+  </div>
+
+  <div class="wrap">
+    <div class="col">
+      <table>
+        <thead><tr><th>ACTIF</th><th>Notes</th><th>Dont opérations liées</th><th>Total</th></tr></thead>
+        <tbody>
+        {% for section in bilan.actif.sections %}
+          <tr class="section"><td colspan="4">{{ section.label }} (classe {{ section['class'] }})</td></tr>
+          {% for line in section.lines %}
+          <tr><td>{{ line.label }}</td><td></td><td></td><td class="num">{{ line.amount | amount }}</td></tr>
+          {% endfor %}
+          <tr><td><em>Total {{ section.label|lower }}</em></td><td></td><td></td><td class="num"><strong>{{ section.total | amount }}</strong></td></tr>
+        {% endfor %}
+        <tr class="total"><td>TOTAL GÉNÉRAL ACTIF</td><td></td><td></td><td class="num">{{ bilan.actif.total | amount }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="col">
+      <table>
+        <thead><tr><th>PASSIF</th><th>Notes</th><th>Dont opérations liées</th><th>Total</th></tr></thead>
+        <tbody>
+        {% for section in bilan.passif.sections %}
+          <tr class="section"><td colspan="4">{{ section.label }} (classe {{ section['class'] }})</td></tr>
+          {% for line in section.lines %}
+          <tr><td>{{ line.label }}</td><td></td><td></td><td class="num">{{ line.amount | amount }}</td></tr>
+          {% endfor %}
+          <tr><td><em>Total {{ section.label|lower }}</em></td><td></td><td></td><td class="num"><strong>{{ section.total | amount }}</strong></td></tr>
+        {% endfor %}
+        <tr class="total"><td>TOTAL GÉNÉRAL PASSIF</td><td></td><td></td><td class="num">{{ bilan.passif.total | amount }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>Résultat net de l'exercice : {{ bilan.resultat_net | amount }}</span>
+    <span>Équilibre ACTIF = PASSIF : {{ "OUI" if bilan.equilibre else "NON" }}</span>
+    <span>Édité le {{ today | frdate }} — généré par AICOUNTING</span>
+  </div>
+</body>
+</html>

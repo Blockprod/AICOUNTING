@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Déclaration de confidentialité - {{ company.get('name', '[NOM_SOCIETE]') }}</title>
+<style>
+  @page { size: A4 portrait; margin: 20mm; }
+  body { font-family: "Times New Roman", Georgia, serif; color: #111; font-size: 12.5px;
+         line-height: 1.6; margin: 0; text-align: justify; }
+  h1 { font-size: 15px; text-align: center; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 4px; }
+  .doc-header { text-align: center; margin-bottom: 20px; font-size: 11.5px; color: #333; }
+  .doc-header strong { font-size: 13.5px; }
+  .to { margin: 14px 0 18px; }
+  .sign-block { margin-top: 46px; display: flex; justify-content: flex-end; }
+  .sign { width: 50%; text-align: center; font-size: 11px; }
+  .sign .line { border-top: 1px solid #333; margin-top: 60px; padding-top: 4px; }
+  .legal-refs { margin-top: 26px; font-size: 10px; color: #444; border-top: 1px dashed #999; padding-top: 8px; }
+  @media print { body { font-size: 11.5px; } .no-print { display: none; } }
+</style>
+</head>
+<body>
+  <h1>Déclaration de confidentialité des comptes annuels</h1>
+  <div class="doc-header">
+    Demande de non-publication du compte de résultat — Article L.123-22 du Code de commerce<br>
+    (et L.232-26 pour les sociétés bénéficiant des seuils de dispense de publicité)
+  </div>
+
+  <div class="to">
+    <strong>À l'attention de Monsieur/Madame le Greffier<br>
+    Tribunal de commerce de [VILLE]</strong><br>
+    <em>Objet : déclaration sur l'honneur de confidentialité des comptes annuels de l'exercice clos le
+    {{ fiscal_year.get('end', '[EXERCICE]') | frdate }}</em>
+  </div>
+
+  <p>Je soussigné(e), <strong>{{ company.get('manager_name', '[NOM_DU_REPRESENTANT_LEGAL]') }}</strong>,
+  agissant en qualité de {{ company.get('manager_role', 'gérant(e)') }} de la société
+  <strong>{{ company.get('name', '[NOM_SOCIETE]') }}</strong>,
+  {{ company.get('legal_form', 'SARL') }} au capital de {{ company.get('capital', '') | amount }},
+  immatriculée au registre national des entreprises / RCS de [VILLE] sous le numéro
+  <strong>SIREN : {{ company.get('siren', '[SIREN]') }}</strong>, dont le siège social est situé
+  {{ company.get('address', '[ADRESSE]') }},:</p>
+
+  <p><strong>DÉCLARE SUR L'HONNEUR</strong> que la société remplit, à la date de clôture de l'exercice
+  susvisé, deux des trois conditions prévues par l'article L.123-16 du Code de commerce
+  (seuils applicables aux petites entreprises) et, en conséquence, bénéficie de la faculté de rendre
+  publique ou non son compte de résultat, conformément aux dispositions combinées des articles
+  <strong>L.123-22</strong> et <strong>L.232-26</strong> du Code de commerce.</p>
+
+  {% if conf_prose %}
+  <div class="llm-prose">{{ conf_prose | safe }}</div>
+  {% else %}
+  <p>La divulgation intégrale des comptes annuels, et notamment du compte de résultat, serait de nature
+  à porter atteinte à la <strong>sécurité commerciale</strong> et aux intérêts économiques légitimes de
+  la société, en révélant à ses concurrents des informations stratégiques (structure du chiffre d'affaires,
+  marges, principaux clients et fournisseurs). Ces informations constituent des
+  <strong>secrets des affaires</strong> protégés par la directive (UE) 2016/943 et l'article L.151-1
+  du Code de commerce.</p>
+
+  <p>En conséquence, je demande que seul le bilan de l'exercice clos le
+  {{ fiscal_year.get('end', '[EXERCICE]') | frdate }} soit rendu public, le compte de résultat étant tenu
+  confidentiel et communiqué uniquement aux autorités habilitées (administration fiscale, autorités
+  judiciaires, Banque de France dans les conditions légales).</p>
+  {% endif %}
+
+  <p>La présente déclaration est établie pour servir et valoir ce que de droit, conformément aux articles
+  L.123-22 et L.232-26 du Code de commerce ainsi qu'à l'article R.123-197 du même code.</p>
+
+  <p style="margin-top:18px;">Fait à {{ company.get('city', '[VILLE]') }}, le {{ today | frdate }}.</p>
+
+  <div class="sign-block">
+    <div class="sign">
+      <div class="line">
+        {{ company.get('manager_name', '[NOM_DU_REPRÉSENTANT_LÉGAL]') }}<br>
+        {{ company.get('manager_role', 'Gérant(e)') }} de [NOM_SOCIETE]<br>
+        <em>Mention « Lu et approuvé, signature précédée de la mention "certifié sincère et véritable" »</em>
+      </div>
+    </div>
+  </div>
+
+  <div class="legal-refs">
+    Références : Code de commerce, art. L.123-16, L.123-22, L.232-26, R.123-197 ;
+    directive (UE) 2016/943 du Parlement européen et du Conseil du 8 juin 2016 sur la protection
+    des savoir-faire et des informations undisclosed (secret des affaires) ; art. L.151-1 C. com.
+    Document généré par AICOUNTING — SIREN [SIREN].
+  </div>
+</body>
+</html>

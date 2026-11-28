@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Compte de résultat - {{ company.get('name', '[NOM_SOCIETE]') }}</title>
+<style>
+  @page { size: A4 portrait; margin: 18mm; }
+  body { font-family: "Times New Roman", Georgia, serif; color: #1a1a1a; font-size: 12px; margin: 0; }
+  h1 { font-size: 17px; text-align: center; text-transform: uppercase; letter-spacing: 1px; margin: 4px 0 2px; }
+  .company { text-align: center; margin-bottom: 14px; font-size: 11px; color: #333; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+  th, td { border: 1px solid #999; padding: 5px 8px; }
+  thead th { background: #f0f0f0; text-transform: uppercase; font-size: 11px; }
+  td.num { text-align: right; white-space: nowrap; width: 24%; font-variant-numeric: tabular-nums; }
+  tr.total td { font-weight: bold; border-top: 2px solid #333; background: #fafafa; }
+  tr.resultat td { font-weight: bold; background: #eef3ea; }
+  .wrap { display: flex; gap: 14px; }
+  .col { flex: 1; }
+  .sig td { background: #fbfbfb; }
+  .footer { margin-top: 16px; font-size: 10px; color: #555; display: flex; justify-content: space-between; }
+  @media print { body { font-size: 11px; } .no-print { display: none; } }
+</style>
+</head>
+<body>
+  <h1>Compte de résultat</h1>
+  <div class="company">
+    <strong>{{ company.get('name', '[NOM_SOCIETE]') }}</strong> — {{ company.get('legal_form', '') }}<br>
+    SIREN : {{ company.get('siren', '[SIREN]') }} — Exercice du
+    {{ fiscal_year.get('start', '') | frdate }} au {{ fiscal_year.get('end', '[EXERCICE]') | frdate }}<br>
+    Montants exprimés en euros
+  </div>
+
+  <div class="wrap">
+    <div class="col">
+      <table>
+        <thead><tr><th>PRODUITS (classe 7)</th><th>Total exercice</th></tr></thead>
+        <tbody>
+        {% for line in cpr.produits.lines %}
+          <tr><td>{{ line.label }}</td><td class="num">{{ line.amount | amount }}</td></tr>
+        {% endfor %}
+        <tr class="total"><td>TOTAL PRODUITS</td><td class="num">{{ cpr.produits.total | amount }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="col">
+      <table>
+        <thead><tr><th>CHARGES (classe 6)</th><th>Total exercice</th></tr></thead>
+        <tbody>
+        {% for line in cpr.charges.lines %}
+          <tr><td>{{ line.label }}</td><td class="num">{{ line.amount | amount }}</td></tr>
+        {% endfor %}
+        <tr class="total"><td>TOTAL CHARGES</td><td class="num">{{ cpr.charges.total | amount }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <table class="sig">
+    <thead><tr><th>Soldes intermédiaires de gestion</th><th>Montant</th></tr></thead>
+    <tbody>
+      <tr><td>Chiffre d'affaires (comptes 70)</td><td class="num">{{ cpr.sig.chiffre_affaires | amount }}</td></tr>
+      <tr><td>Valeur ajoutée</td><td class="num">{{ cpr.sig.valeur_ajoutee | amount }}</td></tr>
+      <tr><td>Excédent brut d'exploitation</td><td class="num">{{ cpr.sig['excédent_brut_exploitation'] | amount }}</td></tr>
+      <tr class="resultat"><td>RÉSULTAT D'EXPLOITATION</td><td class="num">{{ cpr.resultats.exploitation | amount }}</td></tr>
+      <tr class="resultat"><td>RÉSULTAT FINANCIER</td><td class="num">{{ cpr.resultats.financier | amount }}</td></tr>
+      <tr class="resultat"><td>RÉSULTAT EXCEPTIONNEL</td><td class="num">{{ cpr.resultats.exceptionnel | amount }}</td></tr>
+      <tr><td>Impôts sur les bénéfices (compte 69)</td><td class="num">{{ cpr.resultats.impots_benefices | amount }}</td></tr>
+      <tr class="total"><td>RÉSULTAT NET DE L'EXERCICE</td><td class="num">{{ cpr.resultats.net | amount }}</td></tr>
+    </tbody>
+  </table>
+
+  <div class="footer">
+    <span>Équilibre produits − charges = résultat net : {{ "OUI" if cpr.equilibre else "NON" }}</span>
+    <span>Édité le {{ today | frdate }} — généré par AICOUNTING</span>
+  </div>
+</body>
+</html>
