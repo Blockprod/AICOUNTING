@@ -15,6 +15,7 @@ Exécution :  cd backend && python -m pytest tests/ -v
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -513,6 +514,77 @@ class TestAPI:
         r = client.get("/api/v1/documents/balance-sheet?format=pdf")
         assert r.status_code == 200
         assert r.content.startswith(b"%PDF")
+
+    # ------------------- DURCISSEMENT SÉCURITÉ (4 tests) -------------------
+    def test_auth_middleware_rejet_sans_token(self, client, monkeypatch):
+        """Middleware Bearer : 401 sans token / mauvais token, 200 avec le bon,
+        routes publiques exemptées, preflight CORS (OPTIONS) jamais bloqué."""
+        import app.main as main_mod
+        monkeypatch.setattr(main_mod, "API_TOKEN", "test-token-123")
+        txs = [{"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON",
+                "debit": 10.0, "credit": 0.0, "montant": -10.0}]
+        payload = {"transactions": txs}
+
+        # Sans header Authorization -> 401
+        r = client.post("/api/v1/classify", json=payload)
+        assert r.status_code == 401
+
+        # Mauvais token -> 401
+        r = client.post("/api/v1/classify", json=payload,
+                        headers={"Authorization": "Bearer mauvais-token"})
+        assert r.status_code == 401
+
+        # Bon token -> 200
+        r = client.post("/api/v1/classify", json=payload,
+                        headers={"Authorization": "Bearer test-token-123"})
+        assert r.status_code == 200
+
+        # /health est dans PUBLIC_PATHS -> accessible sans token
+        r = client.get("/health")
+        assert r.status_code == 200
+
+        # OPTIONS (preflight CORS) jamais soumis à l'auth
+        r = client.options("/api/v1/classify")
+        assert r.status_code != 401
+
+    def test_upload_csv_trop_volumineux(self, client, monkeypatch):
+        """Lecture bornée file.read(max_bytes+1) : MAX_UPLOAD_SIZE_MB=0 lu à
+        chaque requête (os.getenv dans upload_csv) -> tout fichier > 0 octet => 413."""
+        monkeypatch.setenv("MAX_UPLOAD_SIZE_MB", "0")
+        r = client.post(
+            "/api/v1/upload-csv",
+            files={"file": ("bank.csv", CSV_SAMPLE.encode("utf-8"), "text/csv")},
+        )
+        assert r.status_code == 413
+
+    def test_upload_csv_filename_sanitise(self, client):
+        """Path traversal dans le filename neutralisé par safe_name() :
+        ni '/', ni '\\', ni '..' dans le champ 'filename' de la réponse."""
+        csv_bytes = CSV_SAMPLE.replace("\n", "\r\n").encode("utf-8")
+        r = client.post(
+            "/api/v1/upload-csv",
+            files={"file": ("../../../etc/passwd.csv", csv_bytes, "text/csv")},
+        )
+        assert r.status_code == 200
+        name = r.json()["filename"]
+        assert "/" not in name
+        assert "\\" not in name
+        assert ".." not in name
+
+    def test_cors_origine_validee(self, caplog):
+        """_validate_cors_origins() : '*' rejeté (allow_credentials=True) avec
+        log CRITICAL + fallback localhost ; liste multi-origines conservée."""
+        from app.main import _validate_cors_origins
+
+        with caplog.at_level(logging.CRITICAL, logger="aiccounting.api"):
+            origins = _validate_cors_origins("*")
+        assert origins == ["http://localhost:3000"]
+        assert any(rec.levelno == logging.CRITICAL for rec in caplog.records)
+
+        origins = _validate_cors_origins(
+            "http://localhost:3000, https://app.exemple.fr"
+        )
+        assert origins == ["http://localhost:3000", "https://app.exemple.fr"]
 
 
 # ---------------------------------------------------------------------------
