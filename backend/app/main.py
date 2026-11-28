@@ -29,7 +29,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -304,6 +304,34 @@ class ValidateItem(BaseModel):
     id: int
     compte_pcg: Optional[str] = None      # correction manuelle éventuelle
     validated: bool = True
+    # Champs du payload frontend (validateTransactions dans api.ts) :
+    # transmis directement dans "transactions", sans "source" séparée.
+    date: Optional[str] = None
+    libelle: Optional[str] = None
+    debit: Union[float, str] = 0
+    credit: Union[float, str] = 0
+
+
+def _frontend_item_to_source(item: "ValidateItem") -> dict:
+    """Convertit un item du payload frontend en transaction complète
+    exploitable par le moteur comptable (fallback sans 'source')."""
+    try:
+        debit = float(item.debit or 0)
+    except (TypeError, ValueError):
+        debit = 0.0
+    try:
+        credit = float(item.credit or 0)
+    except (TypeError, ValueError):
+        credit = 0.0
+    return {
+        "id": item.id,
+        "date": item.date or "",
+        "libelle": item.libelle or "",
+        "debit": debit,
+        "credit": credit,
+        "montant": round(credit - debit, 2),
+        "compte_pcg": item.compte_pcg,
+    }
 
 
 class ValidateRequest(BaseModel):
@@ -445,12 +473,34 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
 async def validate_transactions(request: ValidateRequest) -> JSONResponse:
     engine = get_engine()
 
-    # Source : body fourni, sinon cache de la dernière classification
-    source = [t.model_dump() for t in request.source] if request.source else list(_last_classified)
+    # Source : body "source" fourni, sinon fallback sur les items enrichis
+    # (payload réel du frontend : date/libelle/debit/credit dans chaque item),
+    # sinon cache de la dernière classification.
+    if request.source:
+        source = [t.model_dump() for t in request.source]
+    else:
+        enriched = [
+            _frontend_item_to_source(item)
+            for item in request.transactions
+            if item.date is not None or item.libelle is not None
+            or float(item.debit or 0) != 0 or float(item.credit or 0) != 0
+        ]
+        source = enriched if enriched else list(_last_classified)
     if not source:
-        raise HTTPException(
-            status_code=400,
-            detail="Aucune transaction disponible : passer 'source' ou appeler /classify d'abord.",
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "warning",
+                "entries_created": 0,
+                "compte_corrected": 0,
+                "rejected": len(request.transactions),
+                "journal_balanced": True,
+                "total_entries_in_journal": len(engine.entries),
+                "warning": (
+                    "Aucune source exploitable : fournir 'source' ou des items "
+                    "complets (date, libelle, debit, credit), ou appeler /classify d'abord."
+                ),
+            },
         )
     by_id = {int(t["id"]): t for t in source}
 
