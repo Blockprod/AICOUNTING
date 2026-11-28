@@ -1,0 +1,138 @@
+// =============================================================
+// AICOUNTING - Schéma Prisma (SQLite)
+// Persistance : sociétés, exercices, transactions bancaires,
+// écritures comptables (partie double) et plan de comptes PCG.
+//
+// Génération du client Python : pip install prisma && prisma generate
+// Initialisation SQL au startup : app/models/database.py::init_db()
+// =============================================================
+
+generator client {
+  provider = "prisma-client-py"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL") // ex: file:./dev.db
+}
+
+/// Société (entité comptable déposante)
+model Company {
+  id         String   @id @default(cuid())
+  name       String
+  legalForm  String   @default("SAS") // SAS, SARL, EURL, SA...
+  capital    Float    @default(0) // en EUR
+  address    String?
+  city       String?
+  rcs        String? // numéro RCS
+  siret      String?
+  vatNumber  String? // n° TVA intracommunautaire
+  manager    String? // dirigeant / président
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  fiscalYears  FiscalYear[]
+  transactions Transaction[]
+  entries      JournalEntry[]
+  accounts     Account[]
+}
+
+/// Exercice comptable (période de référence des états financiers)
+model FiscalYear {
+  id        String   @id @default(cuid())
+  label     String // ex "Exercice 2025"
+  startDate DateTime
+  endDate   DateTime
+  status    String   @default("open") // open | closed | filed
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  transactions Transaction[]
+  entries      JournalEntry[]
+
+  @@unique([companyId, startDate, endDate])
+  @@index([companyId])
+}
+
+/// Transaction bancaire importée (issue du CSV) + classification LLM
+model Transaction {
+  id            String      @id @default(cuid())
+  companyId     String
+  fiscalYearId  String?
+  date          DateTime
+  libelle       String
+  debit         Float       @default(0)
+  credit        Float       @default(0)
+  amount        Float       @default(0) // signé : crédit - débit
+  comptePcg     String? // compte PCG classifié (ex "607", "431")
+  libelleCompte String?
+  confidence    Float? // score LLM 0..1
+  explication   String?
+  statut        String      @default("pending") // pending|auto_validated|needs_review|validated
+  modeleUtilise String? // modèle Ollama ayant classifié
+  importedAt    DateTime    @default(now())
+  validatedAt   DateTime?
+  entryId       String? // écriture générée après validation
+
+  company    Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  fiscalYear FiscalYear?   @relation(fields: [fiscalYearId], references: [id])
+  entry      JournalEntry? @relation(fields: [entryId], references: [id])
+
+  @@index([companyId, date])
+  @@index([statut])
+}
+
+/// Écriture comptable en partie double (journal)
+model JournalEntry {
+  id          String   @id @default(cuid())
+  numero      Int // numéro séquentiel dans le journal
+  journalCode String   @default("AC")
+  date        DateTime
+  piece       String // pièce justificative (FEC)
+  libelle     String
+  totalDebit  Float
+  totalCredit Float // invariant : totalDebit == totalCredit
+  balanced    Boolean  @default(true)
+  companyId   String
+  fiscalYearId String?
+  createdAt   DateTime @default(now())
+
+  company      Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  fiscalYear   FiscalYear?    @relation(fields: [fiscalYearId], references: [id])
+  lines        EntryLine[]
+  transactions Transaction[]
+
+  @@unique([companyId, journalCode, numero])
+  @@index([companyId, date])
+}
+
+/// Ligne de mouvement d'une écriture (sens D/C)
+model EntryLine {
+  id      String @id @default(cuid())
+  entryId String
+  compte  String // ex "607"
+  libelle String
+  sens    String // "D" | "C"
+  montant Float // toujours positif
+
+  entry JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+
+  @@index([entryId])
+  @@index([compte])
+}
+
+/// Plan de comptes PCG (comptes utilisés/paramétrés par société)
+model Account {
+  id        String  @id @default(cuid())
+  companyId String
+  number    String // ex "6061"
+  label     String // ex "Fournitures non stockables - Énergie"
+  pcgClass  Int // classe 1..7 (premier chiffre)
+  nature    String  @default("charge") // actif|passif|charge|produit|tiers|tresorerie
+  isActive  Boolean @default(true)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, number])
+  @@index([companyId, pcgClass])
+}

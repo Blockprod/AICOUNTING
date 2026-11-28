@@ -1,0 +1,38 @@
+{% extends "_base.html" %}
+{% block title %}Déclaration de confidentialité{% endblock %}
+{% block doc_title %}MENTION DE CONFIDENTIALITÉ — DOCUMENT DIFFUSION RESTREINTE{% endblock %}
+{% block extra_style %}
+.conf-block { text-align: justify; }
+.conf-block h3 { color:#1e3a8a; }
+{% endblock %}
+{% block content %}
+<span class="stamp">CONFIDENTIEL — DIFFUSION RESTREINTE</span>
+
+<h2 class="section">Objet</h2>
+<div class="conf-block">
+<p>Le présent document ainsi que les états financiers qui y sont annexés (bilan, compte de résultat,
+annexe, grand livre, FEC) relatifs à la société <strong>{{ company.name }}</strong>, exercice
+{{ fiscal_year.start_date | default("—") }} → {{ fiscal_year.end_date | default("—") }},
+revêtent un caractère strictement confidentiel.</p>
+</div>
+
+<h2 class="section">Portée de la confidentialité</h2>
+<div class="conf-block">
+{{ confidentiality_html | safe if confidentiality_html else "Ces informations sont destinées exclusivement aux personnes habilitées : associés, dirigeants, expert-comptable, commissaire aux comptes le cas échéant, établissements bancaires et administrations fiscales et sociales. Toute reproduction, diffusion, communication à des tiers non autorisés, extraction ou publication, totale ou partielle, est interdite sans accord écrit préalable de la direction. Elles sont protégées au titre du secret des affaires (loi n°2018-670 du 30 juillet 2018, art. L.151-1 et suivants du code de commerce), du RGPD (règlement UE 2016/679) pour les données personnelles qu'elles peuvent contenir, et des obligations déontologiques pesant sur les professionnels intervenant." }}
+</div>
+
+<h2 class="section">Sanctions</h2>
+<div class="conf-block">
+<p>Toute violation de cette obligation de confidentialité expose son auteur à des poursuites civiles
+(dommages et intérêts, astreinte) et, le cas échéant, pénales (art. L.151-6 du code de commerce :
+jusqu'à 2 ans d'emprisonnement et 300 000 € d'amende ; recel : 5 ans et 500 000 €).</p>
+</div>
+
+<p>Fait à {{ company.city | default("_________") }}, le {{ generated_at | default("___ / ___ / ______") }}.<br>
+Pour la société <strong>{{ company.name }}</strong>, {{ company.manager | default("Le/La représentant(e) légal(e)") }}.</p>
+
+<div class="signature-zone">
+  <div class="signature-box"><div class="line">Signature et cachet</div></div>
+</div>
+{% endblock %}
+{% block footer_ref %}Mention de confidentialité — secret des affaires / RGPD{% endblock %}

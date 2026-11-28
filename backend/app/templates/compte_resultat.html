@@ -1,0 +1,50 @@
+{% extends "_base.html" %}
+{% block title %}Compte de résultat{% endblock %}
+{% block doc_title %}COMPTE DE RÉSULTAT — {{ fiscal_year.label if fiscal_year and fiscal_year.label else "Exercice" }}{% endblock %}
+{% block content %}
+<h2 class="section">PRODUITS</h2>
+<table class="fin">
+  <thead><tr><th>Poste</th><th class="num">Exercice (€)</th></tr></thead>
+  <tbody>
+    {% for row in cr.produits %}
+    <tr><td>{{ row.poste }}</td><td class="num">{{ row.montant }}</td></tr>
+    {% endfor %}
+    <tr class="total"><td>TOTAL PRODUITS</td><td class="num">{{ cr.total_produits }}</td></tr>
+  </tbody>
+</table>
+
+<h2 class="section">CHARGES</h2>
+<table class="fin">
+  <thead><tr><th>Poste</th><th class="num">Exercice (€)</th></tr></thead>
+  <tbody>
+    {% for row in cr.charges %}
+    <tr><td>{{ row.poste }}</td><td class="num">{{ row.montant }}</td></tr>
+    {% endfor %}
+    <tr class="total"><td>TOTAL CHARGES</td><td class="num">{{ cr.total_charges }}</td></tr>
+  </tbody>
+</table>
+
+<h2 class="section">RÉSULTAT &amp; SOLDES INTERMÉDIAIRES DE GESTION (SIG)</h2>
+<table class="fin">
+  <tbody>
+    <tr><td>Chiffre d'affaires (70)</td><td class="num">{{ cr.sig_detaillee.ventes_ht }}</td></tr>
+    <tr><td>Marge brute</td><td class="num">{{ cr.sig_detaillee.marge_brute }}</td></tr>
+    <tr><td>Valeur ajoutée</td><td class="num">{{ cr.sig_detaillee.valeur_ajoutee }}</td></tr>
+    <tr><td>Excédent brut d'exploitation</td><td class="num">{{ cr.sig_detaillee.excedent_brut_exploitation }}</td></tr>
+    <tr><td>Résultat d'exploitation</td><td class="num">{{ cr.sig_detaillee.resultat_exploitation }}</td></tr>
+    <tr><td>Résultat financier</td><td class="num">{{ cr.sig_detaillee.resultat_financier }}</td></tr>
+    <tr><td>Résultat exceptionnel</td><td class="num">{{ cr.sig_detaillee.resultat_exceptionnel }}</td></tr>
+    <tr class="total">
+      <td>RÉSULTAT NET {% if cr.benefice %}(bénéfice){% else %}(perte){% endif %}</td>
+      <td class="num">{{ cr.resultat }}</td>
+    </tr>
+  </tbody>
+</table>
+<p><small>Seuil indicatif d'imputation de rémunération du dirigeant (SIG) : {{ cr.sig }} € — Taux de marge nette : {{ cr.taux_marge_nette }} %</small></p>
+
+<div class="signature-zone">
+  <div class="signature-box"><div class="line">Le Président / La Direction</div></div>
+  <div class="signature-box"><div class="line">L'Expert-Comptable</div></div>
+</div>
+{% endblock %}
+{% block footer_ref %}Compte de résultat annuel — PCG (règlement ANC 2014-03){% endblock %}

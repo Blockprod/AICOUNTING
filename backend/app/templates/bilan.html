@@ -1,0 +1,42 @@
+{% extends "_base.html" %}
+{% block title %}Bilan{% endblock %}
+{% block doc_title %}BILAN — {{ fiscal_year.label if fiscal_year and fiscal_year.label else "Exercice" }}{% endblock %}
+{% block content %}
+<h2 class="section">ACTIF</h2>
+<table class="fin">
+  <thead>
+    <tr><th>Poste</th><th class="num">Brut (€)</th><th class="num">Net (€)</th></tr>
+  </thead>
+  <tbody>
+    {% for row in bilan.actif %}
+    <tr><td>{{ row.poste }}</td><td class="num">{{ row.brut }}</td><td class="num">{{ row.net }}</td></tr>
+    {% endfor %}
+    <tr class="total"><td>TOTAL ACTIF</td><td class="num"></td><td class="num">{{ bilan.total_actif }}</td></tr>
+  </tbody>
+</table>
+
+<h2 class="section">PASSIF</h2>
+<table class="fin">
+  <thead>
+    <tr><th>Poste</th><th class="num">Montant (€)</th></tr>
+  </thead>
+  <tbody>
+    {% for row in bilan.passif %}
+    <tr><td>{{ row.poste }}</td><td class="num">{{ row.montant }}</td></tr>
+    {% endfor %}
+    <tr class="total"><td>TOTAL PASSIF</td><td class="num">{{ bilan.total_passif }}</td></tr>
+  </tbody>
+</table>
+
+<p><strong>Résultat net de l'exercice :</strong>
+   {{ bilan.resultat_net }} €
+   {% if bilan.equilibre %}<span style="color:#15803d">✔ Bilan équilibré (Actif = Passif)</span>
+   {% else %}<span style="color:#b91c1c">⚠ Déséquilibre — écritures d'inventaire à valider</span>{% endif %}
+</p>
+
+<div class="signature-zone">
+  <div class="signature-box"><div class="line">Le Président / La Direction</div></div>
+  <div class="signature-box"><div class="line">L'Expert-Comptable</div></div>
+</div>
+{% endblock %}
+{% block footer_ref %}Bilan — dépôt le compte rendu INPI / greffe des comptes annuels{% endblock %}

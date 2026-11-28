@@ -1,0 +1,402 @@
+"""
+AICOUNTING - Suite de tests complète (pytest)
+=============================================
+Couvre :
+    1. Classification PCG (règles + LLM mocké, seuil needs_review < 0.90)
+    2. Moteur comptable déterministe (partie double, TVA, balance)
+    3. Export FEC DGFiP (17 colonnes, TAB, UTF-8 BOM, équilibre)
+    4. États financiers (bilan équilibré, CR + SIG)
+    5. Documents INPI (rendus Jinja2 HTML ; PDF si weasyprint dispo)
+    6. API FastAPI (upload-csv, classify, validate, balance, fec, documents)
+
+Aucun serveur Ollama requis : le LLM est mocké (patch).
+Exécution :  cd backend && python -m pytest tests/ -v
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app, get_engine
+from app.llm_client import LLMClient
+from app.services.classifier import TransactionClassifier
+from app.services.accounting_engine import (
+    AccountingEngine,
+    UnbalancedEntryError,
+    InvalidAccountError,
+)
+from app.services.fec_generator import FECGenerator, FEC_COLUMNS
+from app.services.financial_statements import (
+    generate_balance_sheet,
+    generate_income_statement,
+)
+from app.services.inpi_documents import (
+    render_bilan,
+    render_compte_resultat,
+    render_pv_ag,
+    render_confidentialite,
+)
+
+
+# ===================================================================
+# 1. CLASSIFICATION
+# ===================================================================
+class TestClassification:
+    """Règles déterministes + pipeline LLM mocké."""
+
+    def setup_method(self):
+        self.clf = TransactionClassifier(auto_use_rules=True)
+
+    @pytest.mark.parametrize("libelle,expected", [
+        ("PAIEMENT CARTE AMAZON MARKETPLACE FR", "607"),
+        ("VIREMENT URSSAF COTISATIONS SOCIALES", "431"),
+        ("PRELEVEMENT EDF COMPTeur electricite", "6061"),
+        ("CB FREE MOBILE TEL FIXE ADSL", "626"),
+        ("VIR SNCF BILLET TGV PARIS LYON", "625"),
+        ("PRLVT MACIF ASSURANCE PRO", "616"),
+        ("CARTE EXPERTISE COMPTABLE MAITRE DURAND", "622"),
+        ("VIREMENT CLIENT FACTURE 2025-045", "707"),
+    ])
+    def test_regles_pcg(self, libelle, expected):
+        r = self.clf.classify(libelle, 100.0)
+        assert r["compte_pcg"] == expected, f"{libelle} -> {r['compte_pcg']} != {expected}"
+        assert r["statut"] in ("auto_validated", "needs_review")
+
+    def test_inconnu_sous_seuil_needs_review(self):
+        """Un libellé inconnu hors seuil => needs_review."""
+        with patch.object(LLMClient, "classify_transaction", return_value={
+            "compte_pcg": "606", "confidence": 0.72, "explication": "test",
+            "modele_utilise": "mock",
+        }):
+            clf = TransactionClassifier(auto_use_rules=False)
+            r = clf.classify("PRLVT ZZZ TRUC INCONNU", 42.0)
+        assert r["compte_pcg"] == "606"
+        assert r["statut"] == "needs_review"          # 0.72 < 0.90
+        assert r["confidence"] == pytest.approx(0.72)
+
+    def test_llm_haute_confiance_auto_valide(self):
+        with patch.object(LLMClient, "classify_transaction", return_value={
+            "compte_pcg": "607", "confidence": 0.95, "explication": "achat marchandises",
+            "modele_utilise": "mock",
+        }):
+            clf = TransactionClassifier(auto_use_rules=False)
+            r = clf.classify("ACHAT FOURNISSEUR X", 10.0)
+        assert r["statut"] == "auto_validated"
+
+    def test_batch_classification(self):
+        results = self.clf.classify_transactions([
+            {"id": 1, "date": "2025-03-01", "libelle": "AMAZON", "debit": 50.0, "credit": 0.0},
+            {"id": 2, "date": "2025-03-02", "libelle": "URSSAF", "debit": 300.0, "credit": 0.0},
+            {"id": 3, "date": "2025-03-03", "libelle": "VIR CLIENT", "debit": 0.0, "credit": 1000.0},
+        ])
+        assert [r["compte_pcg"] for r in results] == ["607", "431", "707"]
+        assert all(r["libelle_compte"] for r in results)
+
+
+# ===================================================================
+# 2. MOTEUR COMPTABLE DÉTERMINISTE
+# ===================================================================
+class TestAccountingEngine:
+    def test_double_entry_equilibree(self):
+        eng = AccountingEngine()
+        e = eng.create_double_entry("607", "512", Decimal("120.00"))
+        assert e.is_balanced()
+        assert e.total_debit == Decimal("120.00") == e.total_credit
+
+    def test_lignes_toujours_equilibrees(self):
+        """Le moteur refuse toute écriture déséquilibrée (invariant partie double)."""
+        from app.services.accounting_engine import Line
+        eng = AccountingEngine()
+        with pytest.raises(UnbalancedEntryError):
+            eng.add_lines([
+                Line(compte="607", libelle="achat", montant=Decimal("100"), sens="D"),
+                Line(compte="512", libelle="banque", montant=Decimal("90"), sens="C"),
+            ])
+
+    def test_compte_invalide_rejete(self):
+        eng = AccountingEngine()
+        with pytest.raises(InvalidAccountError):
+            eng.create_double_entry("ABC", "512", Decimal("10"))
+
+    @pytest.mark.parametrize("rate,tva_account", [
+        ("20.0", "44566"),   # déductible taux normal
+        ("10.0", "44571"),   # collectée / règle AICOUNTING
+        ("5.5", "44572"),
+        ("2.1", "44573"),
+    ])
+    def test_mapping_tva(self, rate, tva_account):
+        eng = AccountingEngine()
+        if rate == "20.0":
+            assert eng.tva_account_for_rate(rate, deductible=True) == "44566"
+        else:
+            assert eng.tva_account_for_rate(rate, deductible=False) == tva_account
+
+    def test_achat_tva20(self):
+        """Amazon 120 € HT @20% : 607 D 120 | 44566 D 24 | 512 C 144."""
+        eng = AccountingEngine()
+        e = eng.record_purchase("607", Decimal("120.00"), "20.0")
+        assert e.is_balanced()
+        lines = {(l.compte, l.sens): l.montant for l in e.lines}
+        assert lines[("607", "D")] == Decimal("120.00")
+        assert lines[("44566", "D")] == Decimal("24.00")
+        assert lines[("512", "C")] == Decimal("144.00")
+
+    def test_vente_tva20(self):
+        eng = AccountingEngine()
+        e = eng.record_sale("706", Decimal("500.00"), "20.0")
+        lines = {(l.compte, l.sens): l.montant for l in e.lines}
+        assert lines[("512", "D")] == Decimal("600.00")
+        assert lines[("706", "C")] == Decimal("500.00")
+        assert lines[("44571", "C")] == Decimal("100.00")
+
+    def test_import_transactions_tva_incluse(self):
+        """Dépense 120 € TTC @20% sur relevé => HT 100 + TVA 20, équilibrée."""
+        eng = AccountingEngine()
+        entries = eng.import_transactions([
+            {"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON",
+             "compte_pcg": "607", "debit": 120.0, "credit": 0.0},
+        ], tva_included=True, tva_rate="20.0")
+        assert len(entries) == 1
+        e = entries[0]
+        assert e.is_balanced()
+        lines = {(l.compte, l.sens): l.montant for l in e.lines}
+        assert lines[("607", "D")] == Decimal("100.00")
+        assert lines[("44566", "D")] == Decimal("20.00")
+        assert lines[("512", "C")] == Decimal("120.00")
+
+    def test_balance_generale_equilibree(self):
+        eng = AccountingEngine()
+        eng.record_purchase("607", Decimal("120.00"), "20.0")
+        eng.record_sale("706", Decimal("500.00"), "20.0")
+        bal = eng.generate_balance()
+        assert bal["balanced"] is True
+        assert bal["total_debit"] == bal["total_credit"]
+        assert bal["total_debit_solde"] == bal["total_credit_solde"]
+        comptes = {r["compte"] for r in bal["rows"]}
+        assert {"607", "44566", "512", "706", "44571"} <= comptes
+
+
+# ===================================================================
+# 3. FEC DGFiP
+# ===================================================================
+class TestFEC:
+    def make_engine(self):
+        eng = AccountingEngine()
+        eng.record_purchase("607", Decimal("100.00"), "20.0", date="2025-03-01",
+                            piece="FAC-AMZ-001", libelle="Amazon")
+        eng.record_sale("706", Decimal("1000.00"), "20.0", date="2025-03-15",
+                        piece="FAC-CLI-010", libelle="Client DUPONT")
+        return eng
+
+    def test_structure_17_colonnes_tab(self):
+        fec = FECGenerator().generate(self.make_engine())
+        lines = fec.strip().split("\n")
+        assert lines[0].split("\t") == FEC_COLUMNS
+        assert len(FEC_COLUMNS) == 17
+        for row in lines[1:]:
+            assert len(row.split("\t")) == 17
+
+    def test_utf8_bom(self):
+        raw = FECGenerator().generate_bytes(self.make_engine())
+        assert raw.startswith(b"\xef\xbb\xbf")           # BOM UTF-8
+        assert b"\t" in raw                              # séparateur TAB
+
+    def test_dates_jjmmaaaa(self):
+        fec = FECGenerator().generate(self.make_engine())
+        rows = [r.split("\t") for r in fec.strip().split("\n")[1:]]
+        assert all(len(r[3]) == 8 and r[3].isdigit() for r in rows)
+        assert rows[0][3] == "01032025"
+
+    def test_fec_equilibre_et_validation(self):
+        fec = FECGenerator().generate(self.make_engine())
+        v = FECGenerator.validate(fec)
+        assert v["ok"], v["erreurs"]
+        assert v["total_debit"] == v["total_credit"]
+        assert v["nb_lignes"] == 6      # 3 lignes x 2 écritures
+
+    def test_piece_justificative_non_vide(self):
+        fec = FECGenerator().generate(self.make_engine())
+        rows = [r.split("\t") for r in fec.strip().split("\n")[1:]]
+        assert all(r[4] for r in rows)
+
+
+# ===================================================================
+# 4. ÉTATS FINANCIERS
+# ===================================================================
+class TestFinancialStatements:
+    def make_engine(self):
+        eng = AccountingEngine()
+        # Capital apporté + trésorerie (écriture d'inventaire simplifiée)
+        eng.create_double_entry("512", "101", Decimal("10000.00"), date="2025-01-01",
+                                libelle="Apport capital")
+        eng.record_sale("706", Decimal("5000.00"), "20.0", date="2025-06-01",
+                        libelle="Ventes prestations")
+        eng.record_purchase("607", Decimal("2000.00"), "20.0", date="2025-06-10",
+                            libelle="Achats")
+        eng.record_purchase("6061", Decimal("500.00"), "20.0", date="2025-06-15",
+                            libelle="EDF")
+        return eng
+
+    def test_compte_resultat(self):
+        cr = generate_income_statement(self.make_engine())
+        assert cr["total_produits"] == "5000.00"
+        assert cr["total_charges"] == "2500.00"     # 2000 + 500 HT
+        assert cr["resultat"] == "2500.00"
+        assert cr["benefice"] is True
+        sig = cr["sig_detaillee"]
+        assert sig["ventes_ht"] == "5000.00"
+        assert sig["excedent_brut_exploitation"] == "2500.00"
+        assert Decimal(cr["sig"]) > 0
+
+    def test_bilan_equilibre(self):
+        bilan = generate_balance_sheet(self.make_engine())
+        assert bilan["equilibre"] is True, bilan
+        assert bilan["total_actif"] == bilan["total_passif"]
+        assert bilan["resultat_net"] == "2500.00"
+        postes_actif = {r["poste"] for r in bilan["actif"]}
+        assert any("Disponibilités" in p for p in postes_actif)
+
+
+# ===================================================================
+# 5. DOCUMENTS INPI (Jinja2)
+# ===================================================================
+class TestInpiDocuments:
+    COMPANY = {"name": "TEST CO", "legal_form": "SAS", "capital": "1000",
+               "address": "1 rue Test", "city": "Paris", "rcs": "B 123 456"}
+    FY = {"label": "Exercice 2025", "start_date": "2025-01-01", "end_date": "2025-12-31"}
+
+    def setup_method(self):
+        eng = AccountingEngine()
+        eng.create_double_entry("512", "101", Decimal("10000.00"), date="2025-01-01")
+        eng.record_sale("706", Decimal("5000.00"), "20.0", date="2025-06-01")
+        eng.record_purchase("607", Decimal("2000.00"), "20.0", date="2025-06-10")
+        self.bilan = generate_balance_sheet(eng)
+        self.cr = generate_income_statement(eng)
+
+    def test_html_bilan(self):
+        html = render_bilan(self.bilan, self.COMPANY, self.FY)
+        assert "<!DOCTYPE html>" in html
+        assert "TEST CO" in html and "ACTIF" in html and "PASSIF" in html
+        assert "@media print" in html and "size: A4" in html
+
+    def test_html_compte_resultat(self):
+        html = render_compte_resultat(self.cr, self.COMPANY, self.FY)
+        assert "PRODUITS" in html and "CHARGES" in html and "SIG" in html
+
+    def test_html_pv_ag(self):
+        html = render_pv_ag(self.bilan, self.cr, self.COMPANY, self.FY)
+        assert "ASSEMBLÉE GÉNÉRALE" in html
+        assert "Première résolution" in html and "Quatrième résolution" in html
+        assert "5000.00" in html or "2500.00" in html   # données injectées
+
+    def test_html_confidentialite(self):
+        html = render_confidentialite(self.COMPANY, self.FY)
+        assert "CONFIDENTIEL" in html
+        assert "secret des affaires" in html.lower()
+        assert "RGPD" in html
+
+    def test_pdf_export_si_weasyprint(self):
+        pytest.importorskip("weasyprint")
+        from app.services.inpi_documents import html_to_pdf
+        pdf = html_to_pdf(render_bilan(self.bilan, self.COMPANY, self.FY))
+        assert pdf.startswith(b"%PDF")
+        assert len(pdf) > 1000
+
+
+# ===================================================================
+# 6. API FASTAPI (end-to-end, LLM mocké par règles)
+# ===================================================================
+CSV_SAMPLE = (
+    "Date;Libellé;Débit;Crédit\n"
+    "01/03/2025;PAIEMENT CARTE AMAZON;120,00;\n"
+    "05/03/2025;VIREMENT URSSAF COTISATION;;300,00\n"
+    "10/03/2025;VIR CLIENT FACTURE 045;;1500,00\n"
+)
+
+
+@pytest.fixture(scope="class")
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+class TestAPI:
+    def test_health(self, client):
+        r = client.get("/health")
+        assert r.status_code == 200
+        assert "ollama_reachable" in r.json()
+
+    def test_upload_csv_ok(self, client):
+        r = client.post("/api/v1/upload-csv",
+                        files={"file": ("bank.csv", CSV_SAMPLE.encode("utf-8"), "text/csv")})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["nb_transactions"] == 3
+        assert body["total_debit"] == 120.0
+        assert body["total_credit"] == 1800.0
+        assert body["transactions"][0]["date"] == "2025-03-01"
+
+    def test_upload_csv_invalid_format(self, client):
+        r = client.post("/api/v1/upload-csv",
+                        files={"file": ("bad.csv", b"a;b;c\n1;2;3", "text/csv")})
+        assert r.status_code == 422
+        assert "manquantes" in r.json()["detail"].lower() or "Colonnes" in r.json()["detail"]
+
+    def test_classify_endpoint(self, client):
+        txs = [{"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON", "debit": 120.0,
+                "credit": 0.0, "montant": -120.0}]
+        r = client.post("/api/v1/classify", json={"transactions": txs})
+        assert r.status_code == 200
+        res = r.json()["results"][0]
+        assert res["compte_pcg"] == "607"
+        assert res["statut"] in ("auto_validated", "needs_review")
+
+    def test_validate_then_balance_then_fec(self, client):
+        engine = get_engine()
+        engine.reset()
+        txs = [
+            {"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON", "debit": 120.0,
+             "credit": 0.0, "montant": -120.0, "compte_pcg": "607"},
+            {"id": 2, "date": "2025-03-10", "libelle": "VIR CLIENT", "debit": 0.0,
+             "credit": 1500.0, "montant": 1500.0, "compte_pcg": "707"},
+        ]
+        r = client.post("/api/v1/transactions/validate",
+                        json={"transactions": [{"id": 1}, {"id": 2}], "source": txs})
+        assert r.status_code == 200
+        assert r.json()["entries_created"] == 2
+        assert r.json()["journal_balanced"] is True
+
+        bal = client.get("/api/v1/balance").json()
+        assert bal["balance"]["balanced"] is True
+
+        fec = client.get("/api/v1/export/fec")
+        assert fec.status_code == 200
+        assert fec.content.startswith(b"\xef\xbb\xbf")            # BOM
+        text = fec.content.decode("utf-8-sig")
+        assert text.splitlines()[0].count("\t") == 16              # 17 colonnes
+
+    def test_documents_endpoints(self, client):
+        for path in ("/api/v1/documents/balance-sheet",
+                     "/api/v1/documents/income-statement"):
+            r = client.get(path)
+            assert r.status_code == 200, path
+            assert "text/html" in r.headers["content-type"]
+            assert "@media print" in r.text
+
+        r = client.get("/api/v1/documents/pv-ag?use_llm=false")
+        assert r.status_code == 200
+        assert "ASSEMBLÉE GÉNÉRALE" in r.text
+
+        r = client.get("/api/v1/documents/confidentiality?use_llm=false")
+        assert r.status_code == 200
+        assert "CONFIDENTIEL" in r.text
+
+    def test_document_pdf_format(self, client):
+        pytest.importorskip("weasyprint")
+        r = client.get("/api/v1/documents/balance-sheet?format=pdf")
+        assert r.status_code == 200
+        assert r.content.startswith(b"%PDF")
