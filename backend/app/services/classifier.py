@@ -139,11 +139,13 @@ def classify_by_rules(libelle: str, montant: Optional[float] = None) -> dict:
                 # Règle PCG : un flux sortant (décaissement) n'est jamais un
                 # produit -> requalification en charge (achat 607).
                 if montant is not None and float(montant) < 0:
-                    compte = "607"
-                elif re.search(r"\bRECU\b|MARCHE", text):
-                    compte = "707"   # vente de marchandises encaissée
+                    compte = "607"  # décaissement => jamais un produit
+                elif re.search(r"\bRECU\b", text):
+                    compte = "706"  # recette client encaissée = prestation de services
+                elif re.search(r"MARCHANDISES?\b", text):
+                    compte = "707"  # vente de marchandises
                 else:
-                    compte = "706"   # prestation de services encaissée
+                    compte = "707"  # par défaut : vente (VIREMENT CLIENT FACTURE sans RECU)
             return _build(compte, m.group(0))
     return {
         "compte_pcg": "", "libelle_compte": "", "confidence": 0.0,
