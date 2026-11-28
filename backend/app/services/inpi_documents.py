@@ -122,6 +122,69 @@ def render_pv_ag(bilan: dict, cr: dict, company: Optional[dict] = None,
         if val:
             from markupsafe import Markup
             ctx[key] = Markup(val)
+
+    # Extraction des données financières (structure réelle : clés directes du dict bilan)
+    resultat_net = "0.00"
+    capitaux_propres = "0.00"
+    if isinstance(bilan, dict):
+        resultat_net = str(bilan.get("resultat_net", "0.00"))
+        capitaux_propres = str(bilan.get("capitaux_propres_total", "0.00"))
+    total_produits = None
+    if isinstance(cr, dict):
+        if resultat_net == "0.00":
+            resultat_net = str(cr.get("resultat_net") or cr.get("resultat") or "0.00")
+        tp = cr.get("total_produits")
+        if tp is not None:
+            try:
+                total_produits = f"{float(tp):.2f}"
+            except (ValueError, TypeError):
+                total_produits = None
+
+    def _to_float(v):
+        try:
+            return float(str(v).replace(" ", "").replace(",", "."))
+        except (ValueError, TypeError):
+            return None
+
+    rn_val = _to_float(resultat_net) or 0.0
+    cp_val = _to_float(capitaux_propres)
+    # Capitaux propres : à défaut de clé directe exploitable, on estime
+    # capital + réserves + résultat net (postes du passif / total_passif - dettes).
+    if (cp_val is None or abs(cp_val) < 0.005) and isinstance(bilan, dict):
+        guess = None
+        try:
+            passif = bilan.get("passif")
+            if isinstance(passif, list):
+                acc = 0.0
+                found = False
+                for p in passif:
+                    if not isinstance(p, dict):
+                        continue
+                    poste = str(p.get("poste", "")).upper()
+                    val = _to_float(p.get("montant", 0)) or 0.0
+                    if "CAPITAL" in poste or "RÉSERVE" in poste or "RESERVE" in poste \
+                            or "RÉSULTAT" in poste or "RESULTAT" in poste:
+                        acc += val
+                        found = True
+                if found:
+                    guess = acc
+            if guess is None:
+                tp_ = _to_float(bilan.get("total_passif"))
+                if tp_ is not None:
+                    guess = tp_ - max(rn_val, 0.0)
+        except (ValueError, TypeError):
+            guess = None
+        if guess:
+            cp_val = guess
+
+    # Formatage strict 2 décimales avec POINT décimal (ex: 2500.00)
+    resultat_net_fmt = f"{rn_val:.2f}" if rn_val is not None else "0.00"
+    capitaux_propres_fmt = f"{cp_val:.2f}" if cp_val is not None else "0.00"
+
+    ctx["resultat_net"] = resultat_net_fmt
+    ctx["capitaux_propres"] = capitaux_propres_fmt
+    if total_produits is not None:
+        ctx["total_produits"] = total_produits
     html = get_jinja_env().get_template("pv_ag.html").render(**ctx)
     logger.info("Document 'pv_ag.html' rendu (%d octets)", len(html))
     return html

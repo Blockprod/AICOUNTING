@@ -19,6 +19,14 @@ sur convocation de la présidence, au siège social, à {{ ag.hour | default("10
 <h2 class="section">Première résolution — Approbation des comptes</h2>
 <div class="resolution-body">{{ pv_html_premiere | safe if pv_html_premiere else "L'assemblée générale approuve les comptes annuels de l'exercice clos le " ~ (fiscal_year.end_date if fiscal_year else "__") ~ " tels qu'ils ont été présentés : bilan (total actif " ~ (bilan.total_actif if bilan else "__") ~ " €), compte de résultat faisant apparaître un résultat net de " ~ (cr.resultat if cr else "__") ~ " €." }}</div>
 
+<div class="resolution-body" style="margin-top: 4mm;">
+  <p><strong>Résultats de l'exercice :</strong> L'exercice clos le
+  {{ fiscal_year.end_date }} présente un résultat net de
+  <strong>{{ resultat_net }} €</strong>, des produits de
+  <strong>{{ total_produits | default(resultat_net) }} €</strong> et des capitaux propres de
+  <strong>{{ capitaux_propres }} €</strong>.</p>
+</div>
+
 <h2 class="section">Deuxième résolution — Affectation du résultat</h2>
 <div class="resolution-body">{{ pv_html_deuxieme | safe if pv_html_deuxieme else "L'assemblée décide d'affecter le résultat de l'exercice conformément à la loi et aux statuts." }}</div>
 
