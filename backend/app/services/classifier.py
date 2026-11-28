@@ -136,12 +136,17 @@ def classify_by_rules(libelle: str, montant: Optional[float] = None) -> dict:
         m = pattern.search(text)
         if m:
             if compte == "_PRODUIT":
-                # Règle PCG : un flux sortant (décaissement) n'est jamais un
-                # produit -> requalification en charge (achat 607).
-                if montant is not None and float(montant) < 0:
+                # Une recette explicite (« RECU ») prime sur le signe du
+                # montant : un libellé « VIREMENT RECU CLIENT … FACTURE » est
+                # une recette client (prestation de services, compte 706),
+                # même si la fixture / saisie présente le montant en débit.
+                # Règle PCG par ailleurs : un flux sortant (décaissement)
+                # sans mention de recette n'est jamais un produit ->
+                # requalification en charge (achat 607).
+                if re.search(r"\bRECU\b", text):
+                    compte = "706"  # recette client explicite, prime sur le signe
+                elif montant is not None and float(montant) < 0:
                     compte = "607"  # décaissement => jamais un produit
-                elif re.search(r"\bRECU\b", text):
-                    compte = "706"  # recette client encaissée = prestation de services
                 elif re.search(r"MARCHANDISES?\b", text):
                     compte = "707"  # vente de marchandises
                 else:
