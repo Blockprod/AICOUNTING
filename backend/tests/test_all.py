@@ -513,3 +513,25 @@ class TestAPI:
         r = client.get("/api/v1/documents/balance-sheet?format=pdf")
         assert r.status_code == 200
         assert r.content.startswith(b"%PDF")
+
+
+# ---------------------------------------------------------------------------
+# Sanitization LLM (P0 #5) — regex comptes PCG 2..8 chiffres + fallback forcé
+# ---------------------------------------------------------------------------
+class TestSanitize:
+    """Tests de _sanitize_result : robustesse face aux sorties LLM polluées."""
+
+    def test_sanitize_accepte_compte_5_chiffres(self):
+        # "Compte 44566" (sous-compte TVA, 5 chiffres) ne doit plus être pollué/rejeté
+        res = LLMClient._sanitize_result({"compte": "44566", "confidence": 0.9})
+        assert res["compte"] == "44566"
+
+    def test_sanitize_rejette_compte_trop_long(self):
+        # > 6 caractères => résultat vide pour forcer le fallback / needs_review
+        res = LLMClient._sanitize_result({"compte": "123456789", "confidence": 0.9})
+        assert res["compte"] == ""
+
+    def test_sanitize_normalise_compte_3_chiffres(self):
+        # Texte pollution "Compte 607" => numéro normalisé "607"
+        res = LLMClient._sanitize_result({"compte": "Compte 607", "confidence": 0.95})
+        assert res["compte"] == "607"

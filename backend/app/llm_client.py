@@ -17,20 +17,24 @@ Variables d'environnement (.env) :
     OLLAMA_MODEL_COMPLEX           (défaut : qwen2.5:32b-instruct-q4_K_M)
     OLLAMA_MODEL_FAST_FALLBACK     (optionnel : 3e niveau si fast+complex échouent)
     OLLAMA_MODEL_COMPLEX_FALLBACK  (optionnel : 4e niveau, dernier recours)
-    OLLAMA_TIMEOUT                 (défaut : 120 secondes)
-    OLLAMA_MAX_RETRIES             (défaut : 2 tentatives par modèle)
+    OLLAMA_TIMEOUT_SECONDS         (défaut : 60 secondes ; OLLAMA_TIMEOUT accepté en compat)
+    OLLAMA_MAX_RETRIES             (défaut : 1 tentative par modèle)
+    OLLAMA_JSON_MODE               (défaut : 1 — contrainte JSON native Ollama)
     LOG_LEVEL                      (défaut : INFO)
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
-import time
+import time as _time  # alias module (cooldown health cache) — `time` reste utilisé pour les backoffs
 from pathlib import Path
 from typing import Optional
+
+_TIME = _time  # référence explicite au module time (backoff + cooldown)
 
 import httpx
 
@@ -48,6 +52,25 @@ for env_candidate in (BASE_DIR / ".env", BASE_DIR.parent / ".env"):
         load_dotenv(env_candidate)
 
 logger = logging.getLogger("aiccounting.llm")
+
+# ---------------------------------------------------------------------------
+# RGPD : les logs ne doivent JAMAIS contenir de libellés bancaires / prompts /
+# réponses LLM en clair. On ne logue que des hashs SHA-256 tronqués (8 hex).
+# ---------------------------------------------------------------------------
+def _anonymize(text: str) -> str:
+    """Retourne un identifiant anonymisé (hash SHA-256 tronqué) d'un texte sensible."""
+    if not text:
+        return ""
+    return hashlib.sha256(str(text).encode()).hexdigest()[:8]
+
+
+# ---------------------------------------------------------------------------
+# Cache de santé par modèle (cooldown) : après un échec définitif, on évite de
+# retenter le même modèle pendant _HEALTH_TTL secondes (modèle mort / en cours
+# de chargement GPU => blocage inutile).
+# ---------------------------------------------------------------------------
+_health_cache: dict[str, float] = {}
+_HEALTH_TTL = 30.0  # secondes de cooldown après échec
 
 # ---------------------------------------------------------------------------
 # Types
@@ -95,8 +118,18 @@ class LLMClient:
             )
             if m.strip() and m.strip() not in (self.fast_model, self.complex_model)
         ]
-        self.timeout: float = float(timeout if timeout is not None else os.getenv("OLLAMA_TIMEOUT", "120"))
-        self.max_retries: int = int(max_retries if max_retries is not None else os.getenv("OLLAMA_MAX_RETRIES", "2"))
+        self.timeout: float = float(
+            timeout
+            if timeout is not None
+            else os.getenv("OLLAMA_TIMEOUT_SECONDS", os.getenv("OLLAMA_TIMEOUT", "60"))
+        )
+        # Nombre de tentatives par modèle (défaut 1 : le budget temps global est
+        # borné ; les modèles morts sont mis en cooldown via _health_cache).
+        self.max_retries: int = int(
+            max_retries if max_retries is not None else os.getenv("OLLAMA_MAX_RETRIES", "1")
+        )
+        # Mode JSON natif Ollama (désactivable via .env si un modèle le gère mal)
+        self.use_json_mode: bool = os.getenv("OLLAMA_JSON_MODE", "1").strip().lower() not in ("0", "false", "no")
 
         # Import local pour éviter circularité (prompts n'importe pas ce module)
         from app.prompts import SYSTEM_PROMPT_CLASSIFY, build_user_prompt
@@ -155,15 +188,27 @@ class LLMClient:
                 return json.loads(m.group(0))
             except json.JSONDecodeError:
                 pass
-        logger.debug("Extraction JSON échouée pour : %.200r", text)
+        logger.debug("Extraction JSON échouée (hash=%s, len=%d)", _anonymize(text), len(text))
         return None
 
     @staticmethod
     def _sanitize_result(data: dict) -> ClassificationResult:
-        """Valide/normalise la sortie du LLM au schéma attendu."""
-        compte = str(data.get("compte_pcg", "")).strip()
+        """Valide/normalise la sortie du LLM au schéma attendu.
+
+        PCG : comptes de 2 à 8 chiffres autorisés (ex: 44566 sous-compte TVA).
+        Un numéro de plus de 6 caractères est considéré comme invalide :
+        résultat vide retourné pour forcer le fallback / needs_review.
+        """
+        compte = str(data.get("compte_pcg", "") or data.get("compte", "")).strip()
         # Nettoyage : "Compte 607", "607 - ...", "PCG 6061"
-        m = re.search(r"\b\d{2,4}\b", compte)
+        # PCG : comptes de 2 à 8 chiffres autorisés (ex: 44566 sous-compte TVA)
+        m = re.search(r"\d{2,8}", compte)
+        if m and len(m.group()) > 6:
+            # Compte trop long => pollution probable du texte LLM : fallback forcé
+            logger.warning("Compte LLM trop long (hash=%s) — fallback forcé",
+                           hashlib.sha256(compte.encode()).hexdigest()[:8])
+            return {"compte": "", "compte_pcg": "", "confidence": 0.0,
+                    "explication": "Compte invalide (trop long)"}
         compte_clean = m.group(0) if (compte and m) else ("" if not compte else compte)
 
         try:
@@ -175,7 +220,10 @@ class LLMClient:
         if not compte_clean:
             conf = 0.0
 
+        # Double clé : "compte_pcg" (schéma interne/classifier) + "compte"
+        # (alias sortant du LLM) pour compatibilité des deux conventions.
         return {
+            "compte": compte_clean,
             "compte_pcg": compte_clean,
             "libelle_compte": str(data.get("libelle_compte", "")).strip(),
             "confidence": round(conf, 3),
@@ -188,28 +236,47 @@ class LLMClient:
     def _ask_model(self, model: str, user_prompt: str) -> Optional[dict]:
         """
         Interroge un modèle précis avec retry exponentiel backoff.
+
+        Robustesse :
+            - Cooldown (cache de santé module) : un modèle en échec récent est
+              ignoré pendant _HEALTH_TTL secondes (évite de retenter un modèle
+              mort / en chargement GPU).
+            - Timeout explicite sur le client Ollama SDK (self.timeout, défaut 60s).
+            - Backoff borné à 5s max par sommeil.
+            - RGPD : aucun libellé/prompt/réponse en clair dans les logs (hash).
+
         Retourne le dict JSON parsé ou None en cas d'échec définitif.
         """
+        # --- Cooldown : modèle récemment en échec => skip (P1 cache health) ---
+        last_fail = _health_cache.get(model, 0)
+        if _TIME.time() - last_fail < _HEALTH_TTL:
+            logger.debug("Modèle %s en cooldown (échec récent) — skip", model)
+            return None
+
         last_error: Optional[str] = None
         for attempt in range(1, self.max_retries + 1):
-            t0 = time.perf_counter()
+            t0 = _TIME.perf_counter()
             try:
                 raw: str
                 if ollama_sdk is not None:
-                    resp = ollama_sdk.chat(
+                    # Client instancié explicitement avec timeout (P1 #9) :
+                    # un modèle en cours de chargement GPU ne peut plus bloquer
+                    # indéfiniment.
+                    client = ollama_sdk.Client(host=self.host, timeout=self.timeout)
+                    resp = client.chat(
                         model=model,
                         messages=[
                             {"role": "system", "content": self._system_prompt},
                             {"role": "user", "content": user_prompt},
                         ],
+                        format="json" if self.use_json_mode else None,
                         options={
                             "temperature": 0.1,      # quasi-déterministe
                             "num_ctx": 8192,
-                            "format": "json",        # contrainte JSON native Ollama
                         },
                     )
                     raw = resp["message"]["content"]
-                else:  # fallback API REST
+                else:  # fallback API REST (httpx : timeout porté par self._http)
                     r = self._http.post(
                         "/api/chat",
                         json={
@@ -219,29 +286,33 @@ class LLMClient:
                                 {"role": "user", "content": user_prompt},
                             ],
                             "stream": False,
-                            "format": "json",
+                            "format": "json" if self.use_json_mode else None,
                             "options": {"temperature": 0.1, "num_ctx": 8192},
                         },
                     )
                     r.raise_for_status()
                     raw = r.json()["message"]["content"]
 
-                elapsed = time.perf_counter() - t0
+                elapsed = _TIME.perf_counter() - t0
                 data = self._extract_json(raw)
                 if data is None:
-                    raise ValueError(f"Réponse non-JSON du modèle : {raw[:120]!r}")
-                logger.debug("Modèle %s : réponse en %.2fs -> %s", model, elapsed, data)
+                    raise ValueError(f"Réponse non-JSON du modèle (prompt_hash={_anonymize(user_prompt)})")
+                # RGPD : on logue un hash de la réponse, jamais son contenu.
+                logger.debug("Modèle %s : réponse en %.2fs (hash=%s)",
+                             model, elapsed, _anonymize(raw))
                 return data
 
             except Exception as exc:
                 last_error = str(exc)
-                wait = 0.5 * (2 ** (attempt - 1))
+                wait = min(0.5 * (2 ** (attempt - 1)), 5.0)  # backoff borné à 5s
                 logger.warning(
-                    "Échec modèle %s (tentative %d/%d) : %s — nouvelle tentative dans %.1fs",
-                    model, attempt, self.max_retries, exc, wait,
+                    "Échec modèle %s (tentative %d/%d, prompt_hash=%s) : %s — nouvelle tentative dans %.1fs",
+                    model, attempt, self.max_retries, _anonymize(user_prompt), last_error, wait,
                 )
-                time.sleep(wait)
+                _TIME.sleep(wait)
 
+        # Échec définitif : cooldown du modèle pour les appels suivants (P1)
+        _health_cache[model] = _TIME.time()
         logger.error("Modèle %s indisponible après %d tentatives : %s", model, self.max_retries, last_error)
         return None
 
@@ -279,9 +350,9 @@ class LLMClient:
         data = self._ask_model(self.fast_model, user_prompt)
         if data is not None:
             best = self._sanitize_result(data)
-            logger.info(
-                "[fast:%s] '%s' -> compte=%s conf=%.2f",
-                self.fast_model, libelle[:60], best["compte_pcg"], best["confidence"],
+            logger.info(  # RGPD : libellé bancaire jamais logué en clair (hash uniquement)
+                "[fast:%s] libelle_hash=%s -> compte=%s conf=%.2f",
+                self.fast_model, _anonymize(libelle), best["compte_pcg"], best["confidence"],
             )
 
         needs_complex = best is None or best["confidence"] < max(min_confidence, 0.75) or not best["compte_pcg"]
@@ -292,9 +363,9 @@ class LLMClient:
             data_c = self._ask_model(self.complex_model, user_prompt)
             if data_c is not None:
                 complex_res = self._sanitize_result(data_c)
-                logger.info(
-                    "[complex:%s] '%s' -> compte=%s conf=%.2f",
-                    self.complex_model, libelle[:60], complex_res["compte_pcg"], complex_res["confidence"],
+                logger.info(  # RGPD : libellé bancaire jamais logué en clair (hash uniquement)
+                    "[complex:%s] libelle_hash=%s -> compte=%s conf=%.2f",
+                    self.complex_model, _anonymize(libelle), complex_res["compte_pcg"], complex_res["confidence"],
                 )
                 if best is None or complex_res["confidence"] > best["confidence"]:
                     best = complex_res
@@ -314,7 +385,7 @@ class LLMClient:
 
         # --- Étape 4 : aucun modèle exploitable ------------------------------
         if best is None:
-            logger.error("Tous les modèles ont échoué pour '%s'", libelle[:60])
+            logger.error("Tous les modèles ont échoué pour libelle_hash=%s", _anonymize(libelle))
             return _empty_result("modèles LLM indisponibles")
 
         best["modele_utilise"] = used_model
