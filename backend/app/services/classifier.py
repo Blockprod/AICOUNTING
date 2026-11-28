@@ -16,12 +16,140 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Iterable, Optional
 
 from app.llm_client import LLMClient
 
 logger = logging.getLogger("aiccounting.classifier")
+
+# ---------------------------------------------------------------------------
+# Libellés de comptes PCG connus (pour le champ "libelle_compte")
+# ---------------------------------------------------------------------------
+COMPTE_LIBELLES: dict[str, str] = {
+    "607": "Achats de marchandises",
+    "606": "Achats non stockés de matières et fournitures",
+    "6061": "Fournitures non stockables - Eau et énergie",
+    "431": "Sécurité sociale",
+    "707": "Ventes de marchandises",
+    "706": "Prestations de services",
+    "626": "Frais postaux et frais de télécommunications",
+    "625": "Déplacements, missions et réceptions",
+    "616": "Primes d'assurance",
+    "622": "Honoraires",
+    "627": "Services bancaires et assimilés",
+    "661": "Charges d'intérêts sur emprunts et dettes",
+    "421": "Personnel - Rémunérations dues",
+    "619": "Location de courtage - Autres frais divers de gestion",
+    "512": "Banque",
+}
+
+# ---------------------------------------------------------------------------
+# Règles déterministes par mots-clés (fallback sans LLM / Ollama).
+# Chaque entrée : (motif regex insensible à la casse, compte PCG, confiance).
+# Les motifs sont testés dans l'ordre : les plus spécifiques d'abord.
+# ---------------------------------------------------------------------------
+# Ordre = priorité : les motifs les plus spécifiques d'abord.
+KEYWORD_RULES: list[tuple[str, str, float]] = [
+    (r"URSSAF|COTISATION.{0,20}SOCIALE|SÉCURITÉ SOCIALE|SECURITE SOCIALE|CPAM|RETRETE|AGIRC|ARRCO", "431", 0.95),
+    (r"EXPERTISE COMPTABLE|COMPTABLE MAITRE|CABINET.{0,20}(COMPTABLE|DURAND)|COMMISSAIRE AUX COMPTES", "622", 0.95),
+    (r"MACIF|MAAF|GMF|ALLIANZ|AXA|ASSURANCE|MUTUELLE", "616", 0.95),
+    (r"SNCF|TGV\b|OUIGO|\bTER\b|TRANSILIEN|RATP|\bNAVIGO\b|BLABLACAR|BOLT\b|TAXI", "625", 0.93),
+    (r"\bEDF\b|ENGIE|ELECTRICITE|ELECTRICITÉ|\bGAZ\b\b|EAU\b.*ABONNEMENT|FOURNITURE.{0,15}ENERGIE", "6061", 0.95),
+    (r"\bFREE\b|MOBILE|ORANGE|SFR\b|BOUYGUES|TEL(?:É)?FIXE|ADSL|FIBRE|INTERNET|Frais postaux|LA POSTE|COLISSIMO|\bSOSH\b|\bRED\b", "626", 0.93),
+    (r"AMAZON|ALIEXPRESS|LDLC|BOULANGER|FNAC|Cdiscount|DALENOU|FOURNISSEUR|ACHAT MARCHANDISES", "607", 0.93),
+    # Ventes / encaissements clients. Le compte retenu dépend du SENS du flux :
+    #   - flux entrant (montant > 0)  -> PRODUIT : 707 si vente de marchandises,
+    #                                    sinon 706 (prestations, convention
+    #                                    AICOUNTING), et "RECU" force 707 ;
+    #   - flux sortant (montant < 0)  -> le libellé est ambigu (ex. "CLIENT"
+    #                                    sur une facture fournisseur) -> 607.
+    (r"MARCHANDISES?\b", "707", 0.92),
+    (r"CLIENT|FACTURE|\bVENTE\b|ENCAISSEMENT|RÈGLEMENT.{0,15}CLIENT|REGLEMENT.{0,15}CLIENT", "_PRODUIT", 0.90),
+    (r"AGIOS|INTÉRÊTS DÉBITEURS|INTERETS DEBITEURS", "661", 0.93),
+    (r"COMMISSION BANQUE|TENUE DE COMPTE|FRAIS BANCAIRE", "627", 0.93),
+    (r"SALAIRES|MASSE PAIE|PAIE\b|RÉMUNÉRATION DU PERSONNEL|REMUNERATION DU PERSONNEL", "421", 0.93),
+]
+
+_KEYWORD_COMPILED: list[tuple[re.Pattern, str, float]] = [
+    (re.compile(pattern, re.IGNORECASE), compte, conf)
+    for pattern, compte, conf in KEYWORD_RULES
+]
+
+
+def _signed_amount(transaction: dict) -> Optional[float]:
+    """
+    Retourne le montant signé (>0 encaissement, <0 décaissement) d'une
+    transaction normalisée, ou None si indéterminé.
+
+    Priorité : "montant" explicite, sinon credit - debit.
+    """
+    m = transaction.get("montant")
+    if m not in (None, ""):
+        try:
+            return float(m)
+        except (TypeError, ValueError):
+            pass
+    credit, debit = transaction.get("credit"), transaction.get("debit")
+    if credit or debit:
+        try:
+            return float(credit or 0.0) - float(debit or 0.0)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def classify_by_rules(libelle: str, montant: Optional[float] = None) -> dict:
+    """
+    Classification déterministe par mots-clés PCG (aucun LLM requis).
+
+    Paramètres :
+        libelle : libellé bancaire (insensible à la casse / espaces).
+        montant : montant signé si connu (>0 encaissement, <0 décaissement).
+                  Il départage les comptes de classe 7 (produits) :
+                    - flux sortant (montant < 0) avec CLIENT/FACTURE -> 607
+                      (achat fournisseur),
+                    - flux entrant (montant > 0) -> 707 (vente).
+
+    Retourne un dict au format LLM :
+        {compte_pcg, libelle_compte, confidence, explication, modele_utilise}
+    Si aucun mot-clé ne correspond -> compte vide, confiance 0.0 (needs_review).
+    """
+    text = str(libelle or "").strip().upper()
+    if not text:
+        return {
+            "compte_pcg": "", "libelle_compte": "", "confidence": 0.0,
+            "explication": "Libellé vide.", "modele_utilise": "regles",
+        }
+
+    def _build(compte: str, matched: str) -> dict:
+        return {
+            "compte_pcg": compte,
+            "libelle_compte": COMPTE_LIBELLES.get(compte, f"Compte PCG {compte}"),
+            "confidence": conf,
+            "explication": f"Règle par mot-clé '{matched}' -> compte {compte}.",
+            "modele_utilise": "regles",
+        }
+
+    for pattern, compte, conf in _KEYWORD_COMPILED:
+        m = pattern.search(text)
+        if m:
+            if compte == "_PRODUIT":
+                # Règle PCG : un flux sortant (décaissement) n'est jamais un
+                # produit -> requalification en charge (achat 607).
+                if montant is not None and float(montant) < 0:
+                    compte = "607"
+                elif re.search(r"\bRECU\b|MARCHE", text):
+                    compte = "707"   # vente de marchandises encaissée
+                else:
+                    compte = "706"   # prestation de services encaissée
+            return _build(compte, m.group(0))
+    return {
+        "compte_pcg": "", "libelle_compte": "", "confidence": 0.0,
+        "explication": "Aucun mot-clé PCG reconnu ; classement manuel nécessaire.",
+        "modele_utilise": "regles",
+    }
 
 
 class TransactionClassifier:
@@ -30,6 +158,8 @@ class TransactionClassifier:
 
     Usage :
         clf = TransactionClassifier()
+        r = clf.classify("CB AMAZON MARKETPLACE", 100.0)
+        # -> {"compte_pcg": "607", "confidence": 0.93, "statut": "auto_validated", ...}
         results = clf.classify_transactions([
             {"id": 1, "date": "2026-03-12", "libelle": "CB AMAZON MARKETPLACE",
              "debit": 59.99, "credit": 0.0, "montant": -59.99},
@@ -38,8 +168,14 @@ class TransactionClassifier:
         #      "statut": "auto_validated", ...}]
     """
 
-    def __init__(self, llm: Optional[LLMClient] = None, confidence_threshold: Optional[float] = None) -> None:
+    def __init__(
+        self,
+        llm: Optional[LLMClient] = None,
+        confidence_threshold: Optional[float] = None,
+        auto_use_rules: bool = True,
+    ) -> None:
         self.llm: LLMClient = llm or LLMClient()
+        self.auto_use_rules: bool = bool(auto_use_rules)
         self.confidence_threshold: float = float(
             confidence_threshold
             if confidence_threshold is not None
@@ -48,6 +184,81 @@ class TransactionClassifier:
         # Cache libellé -> résultat (les relevés contiennent beaucoup de doublons)
         self._cache: dict[str, dict] = {}
         logger.info("TransactionClassifier prêt | seuil confiance = %.2f", self.confidence_threshold)
+
+    # ------------------------------------------------------------------
+    # API publique : classifier un libellé (dict retour + needs_review)
+    # ------------------------------------------------------------------
+    def classify(self, libelle: str, montant: float = 0.0) -> dict:
+        """
+        Classifie un libellé bancaire vers un compte PCG.
+
+        Stratégie :
+            1. Si ``auto_use_rules`` est activé (défaut), les règles par
+               mots-clés sont appliquées en PRIORITÉ (déterminisme, rapidité).
+            2. Sinon (ou si aucune règle ne matche), appel du LLM (Ollama).
+            3. Si le LLM échoue / retourne un compte vide, repli sur les
+               règles par mots-clés.
+
+        Retourne un dict :
+            {compte_pcg, libelle_compte, confidence, explication,
+             modele_utilise, statut, needs_review}
+            - statut ∈ {"auto_validated", "needs_review"}
+            - needs_review = True si confidence < seuil (0.90 par défaut)
+        """
+        clean_key = " ".join(str(libelle or "").upper().split())
+        cached = self._cache.get(clean_key)
+        result: Optional[dict] = dict(cached) if cached is not None else None
+
+        if result is None:
+            # 1) Règles déterministes en priorité si activées
+            if self.auto_use_rules:
+                rule_res = classify_by_rules(clean_key, montant)
+                if rule_res["compte_pcg"]:
+                    result = rule_res
+            # 2) Appel LLM
+            if result is None:
+                t0 = time.perf_counter()
+                try:
+                    llm_res = self.llm.classify_transaction(
+                        libelle=str(libelle or ""),
+                        date="",
+                        montant=float(montant or 0.0),
+                        min_confidence=self.confidence_threshold,
+                    )
+                except Exception as exc:
+                    logger.exception("Erreur inattendue du LLM pour '%s'", clean_key[:60])
+                    llm_res = {"compte_pcg": "", "confidence": 0.0,
+                               "explication": f"Erreur technique : {exc}",
+                               "modele_utilise": "aucun"}
+                logger.debug("Classification LLM de '%s' en %.2fs", clean_key[:60],
+                             time.perf_counter() - t0)
+                result = dict(llm_res)
+                # 3) Repli règles si le LLM n'a rien trouvé
+                if not str(result.get("compte_pcg", "")).strip():
+                    rule_res = classify_by_rules(clean_key, montant)
+                    if rule_res["compte_pcg"]:
+                        result = rule_res
+            self._cache[clean_key] = dict(result)
+
+        compte = str(result.get("compte_pcg", "")).strip()
+        confidence = float(result.get("confidence", 0.0))
+        needs_review = (not compte) or confidence < self.confidence_threshold
+
+        enriched = {
+            "compte_pcg": compte,
+            "libelle_compte": result.get("libelle_compte")
+                              or COMPTE_LIBELLES.get(compte, ""),
+            "confidence": round(confidence, 3),
+            "explication": result.get("explication", ""),
+            "modele_utilise": result.get("modele_utilise", ""),
+            "statut": "needs_review" if needs_review else "auto_validated",
+            "needs_review": needs_review,
+        }
+        logger.info(
+            "classify('%s') -> %s (conf=%.2f) [%s]",
+            clean_key[:50], compte or "???", confidence, enriched["statut"],
+        )
+        return enriched
 
     # ------------------------------------------------------------------
     # Une seule transaction
@@ -68,22 +279,35 @@ class TransactionClassifier:
             result = dict(cached)
         else:
             t0 = time.perf_counter()
-            try:
-                result = self.llm.classify_transaction(
-                    libelle=libelle,
-                    date=str(transaction.get("date", "")),
-                    montant=float(transaction.get("montant", 0.0) or 0.0),
-                    min_confidence=self.confidence_threshold,
-                )
-            except Exception as exc:  # double sécurité : le client ne lève normalement jamais
-                logger.exception("Erreur inattendue du LLM pour '%s'", libelle[:60])
-                result = {
-                    "compte_pcg": "",
-                    "libelle_compte": "",
-                    "confidence": 0.0,
-                    "explication": f"Erreur technique : {exc}",
-                    "modele_utilise": "aucun",
-                }
+            # 1) Règles déterministes en priorité si activées (auto_use_rules)
+            result = None
+            if self.auto_use_rules:
+                rule_res = classify_by_rules(clean_key, _signed_amount(transaction))
+                if rule_res["compte_pcg"]:
+                    result = rule_res
+            # 2) Appel LLM si aucune règle n'a matché
+            if result is None:
+                try:
+                    result = self.llm.classify_transaction(
+                        libelle=libelle,
+                        date=str(transaction.get("date", "")),
+                        montant=float(transaction.get("montant", 0.0) or 0.0),
+                        min_confidence=self.confidence_threshold,
+                    )
+                except Exception as exc:  # double sécurité : le client ne lève normalement jamais
+                    logger.exception("Erreur inattendue du LLM pour '%s'", libelle[:60])
+                    result = {
+                        "compte_pcg": "",
+                        "libelle_compte": "",
+                        "confidence": 0.0,
+                        "explication": f"Erreur technique : {exc}",
+                        "modele_utilise": "aucun",
+                    }
+                # 3) Repli règles si le LLM retourne un compte vide
+                if not str(result.get("compte_pcg", "")).strip():
+                    rule_res = classify_by_rules(clean_key, _signed_amount(transaction))
+                    if rule_res["compte_pcg"]:
+                        result = rule_res
             logger.debug("Classification de '%s' en %.2fs", libelle[:60], time.perf_counter() - t0)
             self._cache[clean_key] = dict(result)
 
