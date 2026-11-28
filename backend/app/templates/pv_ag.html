@@ -1,0 +1,40 @@
+{% extends "_base.html" %}
+{% block title %}Procès-verbal d'AG{% endblock %}
+{% block doc_title %}PROCÈS-VERBAL DE L'ASSEMBLÉE GÉNÉRALE ORDINAIRE ANNUELLE{% endblock %}
+{% block content %}
+<p><strong>{{ company.name }}</strong> — {{ company.legal_form }} au capital de {{ company.capital }} €<br>
+Siège social : {{ company.address }} — RCS {{ company.city }} {{ company.rcs }}</p>
+
+<p><strong>L'an {{ ag.year | default("2026") }}, le {{ ag.date | default("__ / __ / ____") }}</strong>,
+les associés de la société sus-désignée se sont réunis en assemblée générale ordinaire annuelle
+sur convocation de la présidence, au siège social, à {{ ag.hour | default("10h00") }},
+à l'effet de délibérer sur l'ordre du jour suivant :</p>
+<ol>
+  <li>Approbation des comptes de l'exercice clos le {{ fiscal_year.end_date | default("__") }}</li>
+  <li>Affectation du résultat de l'exercice</li>
+  <li>Conventions réglementées (art. L.225-38 et suivants du code de commerce)</li>
+  <li>Pouvoirs pour l'accomplissement des formalités</li>
+</ol>
+
+<h2 class="section">Première résolution — Approbation des comptes</h2>
+<div class="resolution-body">{{ pv_html_premiere | safe if pv_html_premiere else "L'assemblée générale approuve les comptes annuels de l'exercice clos le " ~ (fiscal_year.end_date if fiscal_year else "__") ~ " tels qu'ils ont été présentés : bilan (total actif " ~ (bilan.total_actif if bilan else "__") ~ " €), compte de résultat faisant apparaître un résultat net de " ~ (cr.resultat if cr else "__") ~ " €." }}</div>
+
+<h2 class="section">Deuxième résolution — Affectation du résultat</h2>
+<div class="resolution-body">{{ pv_html_deuxieme | safe if pv_html_deuxieme else "L'assemblée décide d'affecter le résultat de l'exercice conformément à la loi et aux statuts." }}</div>
+
+<h2 class="section">Troisième résolution — Conventions réglementées</h2>
+<div class="resolution-body">{{ pv_html_troisieme | safe if pv_html_troisieme else "L'assemblée prend acte qu'aucune convention réglementée au sens de l'article L.225-38 du code de commerce n'a été conclue ou exécutée au cours de l'exercice écoulé." }}</div>
+
+<h2 class="section">Quatrième résolution — Pouvoirs</h2>
+<div class="resolution-body">{{ pv_html_quatrieme | safe if pv_html_quatrieme else "L'assemblée confère tous pouvoirs au porteur d'une copie ou d'un extrait du présent procès-verbal pour accomplir toutes formalités légales de dépôt auprès du greffe du tribunal de commerce." }}</div>
+
+<p><strong>Questions diverses :</strong> {{ ag.questions_diverses | default("aucune.") }}</p>
+
+<p>L'ordre du jour étant épuisé et plus personne ne demandant la parole, la séance est levée à
+{{ ag.end_hour | default("11h00") }}. Le présent procès-verbal a été signé par le président de séance.</p>
+
+<div class="signature-zone">
+  <div class="signature-box"><div class="line">Le Président de l'Assemblée<br>{{ company.manager | default("M./Mme ______") }}</div></div>
+</div>
+{% endblock %}
+{% block footer_ref %}PV d'AG — à déposer au greffe (comptes annuels){% endblock %}

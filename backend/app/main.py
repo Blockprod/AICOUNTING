@@ -1,16 +1,20 @@
 """
-AICOUNTING - Backend FastAPI
-============================
-Point d'entrée de l'API de comptabilité automatisée (PCG français).
-
-Phase 1 :
-    - Upload & parsing de fichiers CSV bancaires
-    - Classification intelligente des libellés vers le Plan Comptable Général
+AICOUNTING - Backend FastAPI (point d'entrée complet)
+=====================================================
+API de comptabilité automatisée pour société française (PCG).
 
 Endpoints :
-    GET  /health                 -> état du service + connectivité Ollama
-    POST /api/v1/upload-csv      -> parse un CSV bancaire et renvoie les transactions normalisées
-    POST /api/v1/classify        -> parse + classify les transactions via le LLM local
+    GET  /health                          -> état du service + Ollama + DB
+    POST /api/v1/upload-csv               -> parse un CSV bancaire
+    POST /api/v1/classify                 -> classification PCG via Ollama
+    POST /api/v1/transactions/validate    -> validation des transactions + écritures
+    GET  /api/v1/balance                  -> Balance Générale
+    GET  /api/v1/export/fec               -> FEC DGFiP (TAB, UTF-8 BOM)
+    GET  /api/v1/documents/balance-sheet  -> Bilan (HTML A4 ou PDF)
+    GET  /api/v1/documents/income-statement -> Compte de résultat (HTML A4 ou PDF)
+    GET  /api/v1/documents/pv-ag          -> PV d'AG (HTML A4 ou PDF)
+    GET  /api/v1/documents/confidentiality-> Mention confidentialité (HTML A4 ou PDF)
+    GET  /api/v1/documents/export-pdf     -> Dossier complet en PDF
 
 Exécution :
     uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
@@ -29,9 +33,9 @@ from typing import Any, Optional
 
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 # ---------------------------------------------------------------------------
@@ -56,7 +60,21 @@ logger = logging.getLogger("aiccounting.api")
 # ---------------------------------------------------------------------------
 # Imports internes (après chargement du .env pour la config)
 # ---------------------------------------------------------------------------
-from app.services.classifier import TransactionClassifier  # noqa: E402
+from app.services.classifier import TransactionClassifier          # noqa: E402
+from app.services.accounting_engine import AccountingEngine        # noqa: E402
+from app.services.fec_generator import FECGenerator                # noqa: E402
+from app.services.financial_statements import (                    # noqa: E402
+    generate_balance_sheet,
+    generate_income_statement,
+)
+from app.services.inpi_documents import (                          # noqa: E402
+    render_bilan,
+    render_compte_resultat,
+    render_pv_ag,
+    render_confidentialite,
+    html_to_pdf,
+)
+from app.models.database import init_db, close_db, get_db          # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Application FastAPI
@@ -65,14 +83,15 @@ app = FastAPI(
     title="AICOUNTING API",
     description=(
         "Comptabilité automatisée pour société française — classification "
-        "des libellés bancaires vers le Plan Comptable Général (PCG) via LLM local (Ollama)."
+        "des libellés bancaires vers le Plan Comptable Général (PCG) via LLM local (Ollama), "
+        "moteur partie double déterministe, export FEC DGFiP et documents de dépôt INPI."
     ),
-    version="1.0.0",
+    version="1.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
 )
 
-# CORS (frontend Next.js)
+# CORS (frontend Next.js sur http://localhost:3000)
 ALLOWED_ORIGINS = [
     o.strip()
     for o in os.getenv(
@@ -89,12 +108,33 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Classifier singleton (initialisé paresseusement)
+
+# ---------------------------------------------------------------------------
+# Cycle de vie : base Prisma/SQLite au startup
+# ---------------------------------------------------------------------------
+@app.on_event("startup")
+async def _startup() -> None:
+    try:
+        await init_db()
+    except Exception as exc:  # jamais bloquant au démarrage
+        logger.error("Initialisation base de données échouée : %s", exc)
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    try:
+        await close_db()
+    except Exception as exc:
+        logger.warning("Fermeture base de données : %s", exc)
+
+
+# Singletons métier ----------------------------------------------------------
 _classifier: Optional[TransactionClassifier] = None
+_engine = AccountingEngine()          # moteur comptable déterministe (mémoire)
+_fec = FECGenerator(journal_code="BQ", journal_lib="Banque")
 
 
 def get_classifier() -> TransactionClassifier:
-    """Retourne (et crée si besoin) le singleton de classification."""
     global _classifier
     if _classifier is None:
         logger.info("Initialisation du TransactionClassifier (LLM local Ollama)…")
@@ -102,11 +142,13 @@ def get_classifier() -> TransactionClassifier:
     return _classifier
 
 
+def get_engine() -> AccountingEngine:
+    return _engine
+
+
 # ---------------------------------------------------------------------------
 # Normalisation / Parsing CSV
 # ---------------------------------------------------------------------------
-# Mapping des variantes de noms de colonnes (banques françaises : BNP, SG,
-# Qonto, Revolut, Fortuneo…) vers nos 4 champs canoniques.
 COLUMN_ALIASES: dict[str, list[str]] = {
     "date": ["date", "datedevaleur", "datedecomptabilite", "data", "fechasaldo"],
     "libelle": ["libelle", "description", "concept", "remise", "reference", "memo"],
@@ -114,7 +156,7 @@ COLUMN_ALIASES: dict[str, list[str]] = {
     "credit": ["credit", "montantpour", "encaissement", "entree", "deposit"],
 }
 
-# Accents -> ASCII + suppression ponctuation pour comparer les en-têtes
+
 def _normalize_header(name: str) -> str:
     name = unicodedata.normalize("NFKD", str(name))
     name = name.encode("ascii", "ignore").decode("ascii").lower()
@@ -131,10 +173,9 @@ def _parse_amount(value: Any) -> float:
     if not s or s.lower() in ("nan", "none", "-"):
         return 0.0
     s = unicodedata.normalize("NFKD", s).replace("€", "").replace("EUR", "", 1)
-    s = re.sub(r"[^\d,.\-()]", "", s)          # garde chiffres , . - ( )
+    s = re.sub(r"[^\d,.\-()]", "", s)
     neg = s.startswith("(") and s.endswith(")")
     s = s.strip("()").replace(" ", "")
-    # Format FR : dernière virgule = séparateur décimal
     if "," in s:
         s = s.replace(".", "").replace(",", ".")
     try:
@@ -146,7 +187,6 @@ def _parse_amount(value: Any) -> float:
 
 
 def _parse_dates(series: pd.Series) -> pd.Series:
-    """Parses dates FR (JJ/MM/AAAA, JJ-MM-AAAA) puis ISO (AAAA-MM-JJ)."""
     parsed = pd.to_datetime(series, dayfirst=True, errors="coerce", utc=True)
     if parsed.isna().all():
         parsed = pd.to_datetime(series, dayfirst=False, errors="coerce", utc=True)
@@ -160,25 +200,21 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
         {id, date, libelle, debit, credit, montant}
     Lève ValueError si le format est invalide/incomplet.
     """
-    # --- Encodage : UTF-8 (avec/sans BOM) puis fallback Latin-1 ------------
     text: Optional[str] = None
     for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
             text = content.decode(encoding)
-            logger.debug("CSV décodé avec l'encodage %s (%s)", encoding, filename)
             break
         except UnicodeDecodeError:
             continue
     if text is None:
         raise ValueError("Impossible de décoder le fichier (UTF-8 / Latin-1 testés).")
 
-    # --- Détection du délimiteur -------------------------------------------
     try:
-        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t;")  # type: ignore[name-defined]
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
         delimiter = dialect.delimiter
     except Exception:
         delimiter = ";" if text.count(";") > text.count(",") else ","
-    logger.debug("Délimiteur détecté : %r", delimiter)
 
     try:
         df = pd.read_csv(io.StringIO(text), sep=delimiter, dtype=str, engine="python")
@@ -188,7 +224,6 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
     if df.empty:
         raise ValueError("Le fichier CSV est vide.")
 
-    # --- Mapping des colonnes ------------------------------------------------
     normalized_map = {_normalize_header(c): c for c in df.columns}
     rename: dict[str, str] = {}
     missing: list[str] = []
@@ -205,35 +240,21 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
             f"Colonnes trouvées : {list(df.columns)}"
         )
     df = df.rename(columns=rename)
-    logger.info("Colonnes mappées : %s", rename)
 
-    # --- Nettoyage / normalisation -------------------------------------------
     df["date"] = _parse_dates(df["date"])
     bad_dates = int(df["date"].isna().sum())
     if bad_dates == len(df):
         raise ValueError("Aucune date valide détectée dans la colonne 'Date'.")
     if bad_dates:
-        logger.warning("%d ligne(s) avec date invalide -> supprimées", bad_dates)
         df = df.dropna(subset=["date"])
 
     df["libelle"] = df["libelle"].fillna("").astype(str).str.strip()
-    empty_lib = int((df["libelle"] == "").sum())
-    if empty_lib:
-        logger.warning("%d ligne(s) sans libellé conservée(s) (marquées vides)", empty_lib)
-
     df["debit"] = df["debit"].map(_parse_amount).abs()
     df["credit"] = df["credit"].map(_parse_amount).abs()
-
-    # Si une banque remplit les deux colonnes négatives ou une seule colonne montant
-    both_zero = (df["debit"] == 0) & (df["credit"] == 0)
-    if both_zero.any():
-        logger.warning("%d ligne(s) avec débit=crédit=0 conservée(s)", int(both_zero.sum()))
-
     df = df.sort_values("date").reset_index(drop=True)
 
     transactions: list[dict] = []
     for idx, row in df.iterrows():
-        montant = float(row["credit"] - row["debit"])
         transactions.append(
             {
                 "id": int(idx) + 1,
@@ -241,7 +262,7 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
                 "libelle": str(row["libelle"]),
                 "debit": round(float(row["debit"]), 2),
                 "credit": round(float(row["credit"]), 2),
-                "montant": round(montant, 2),
+                "montant": round(float(row["credit"] - row["debit"]), 2),
             }
         )
     logger.info("CSV '%s' : %d transaction(s) normalisée(s)", filename, len(transactions))
@@ -249,7 +270,7 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# Modèles Pydantic (schémas de réponse / requêtes)
+# Modèles Pydantic
 # ---------------------------------------------------------------------------
 class Transaction(BaseModel):
     id: int
@@ -258,6 +279,11 @@ class Transaction(BaseModel):
     debit: float
     credit: float
     montant: float
+    compte_pcg: Optional[str] = None
+    libelle_compte: Optional[str] = None
+    confidence: Optional[float] = None
+    explication: Optional[str] = None
+    statut: Optional[str] = None
 
 
 class UploadCSVResponse(BaseModel):
@@ -274,8 +300,38 @@ class ClassifyRequest(BaseModel):
     transactions: list[Transaction] = Field(..., min_length=1)
 
 
+class ValidateItem(BaseModel):
+    id: int
+    compte_pcg: Optional[str] = None      # correction manuelle éventuelle
+    validated: bool = True
+
+
+class ValidateRequest(BaseModel):
+    transactions: list[ValidateItem] = Field(..., min_length=1)
+    source: Optional[list[Transaction]] = None  # transactions complètes (avec montants)
+    tva_included: bool = True
+    tva_rate: str = "20.0"
+
+
+class CompanyInfo(BaseModel):
+    name: str = "MA SOCIETE"
+    legal_form: str = "SAS"
+    capital: str = "1 000.00"
+    address: str = "1 rue de l'Exemple, 75001 Paris"
+    city: str = "Paris"
+    rcs: str = "—"
+    siret: str = "—"
+    vat_number: str = "—"
+    manager: str = "Le Président"
+
+
+# Cache des dernières transactions classifiées (session de travail)
+_last_classified: list[dict] = []
+_company_info: dict = {}
+
+
 # ---------------------------------------------------------------------------
-# Routes
+# Routes méta
 # ---------------------------------------------------------------------------
 @app.get("/", tags=["meta"])
 async def root() -> dict:
@@ -283,65 +339,66 @@ async def root() -> dict:
         "app": "AICOUNTING API",
         "version": app.version,
         "docs": "/docs",
-        "endpoints": ["/health", "/api/v1/upload-csv", "/api/v1/classify"],
+        "endpoints": [
+            "/health",
+            "/api/v1/upload-csv",
+            "/api/v1/classify",
+            "/api/v1/transactions/validate",
+            "/api/v1/balance",
+            "/api/v1/export/fec",
+            "/api/v1/documents/balance-sheet",
+            "/api/v1/documents/income-statement",
+            "/api/v1/documents/pv-ag",
+            "/api/v1/documents/confidentiality",
+            "/api/v1/documents/export-pdf",
+        ],
     }
 
 
 @app.get("/health", tags=["meta"])
 async def health() -> JSONResponse:
-    """État du service + vérification de la connectivité Ollama."""
     classifier = get_classifier()
-    ollama_ok = classifier.llm.health_check()
+    ollama_ok = False
+    try:
+        ollama_ok = classifier.llm.health_check()
+    except Exception:
+        pass
+    db_health = await get_db().health() if get_db()._aiosqlite else {"connected": False}
     payload = {
         "status": "ok" if ollama_ok else "degraded",
         "ollama_reachable": ollama_ok,
         "models": {"fast": classifier.llm.fast_model, "complex": classifier.llm.complex_model},
+        "database": db_health,
+        "journal_entries": len(get_engine().entries),
     }
-    return JSONResponse(status_code=200 if ollama_ok else 503, content=payload)
+    return JSONResponse(status_code=200, content=payload)
 
 
-@app.post(
-    "/api/v1/upload-csv",
-    response_model=UploadCSVResponse,
-    response_model_exclude_none=True,
-    tags=["csv"],
-    summary="Uploader et parser un CSV bancaire",
-)
+# ---------------------------------------------------------------------------
+# CSV / Classification
+# ---------------------------------------------------------------------------
+@app.post("/api/v1/upload-csv", response_model=UploadCSVResponse,
+          response_model_exclude_none=True, tags=["csv"],
+          summary="Uploader et parser un CSV bancaire")
 async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
-    """
-    Accepte un fichier CSV bancaire (colonnes : Date, Libellé, Débit, Crédit).
-    - Détection automatique encodage (UTF-8/Latin-1) et délimiteur (`,`/`;`)
-    - Support des montants au format français (« 1 234,56 »)
-    - Renvoie les transactions normalisées + totaux.
-    """
     if not file.filename or not file.filename.lower().endswith((".csv", ".txt")):
         raise HTTPException(
             status_code=400,
             detail=f"Type de fichier non supporté : '{file.filename}'. Fournir un fichier .csv",
         )
-
     max_bytes = int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")) * 1024 * 1024
     content = await file.read()
     if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Fichier trop volumineux ({len(content) // 1024 // 1024} Mo, max {max_bytes // 1024 // 1024} Mo).",
-        )
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux.")
     if not content.strip():
         raise HTTPException(status_code=400, detail="Le fichier est vide.")
 
-    logger.info("Upload reçu : '%s' (%d octets)", file.filename, len(content))
     try:
         transactions = parse_bank_csv(content, file.filename)
     except ValueError as exc:
-        logger.error("Échec du parsing CSV '%s' : %s", file.filename, exc)
         raise HTTPException(status_code=422, detail=str(exc))
-    except Exception as exc:  # pragma: no cover — filet de sécurité
-        logger.exception("Erreur inattendue lors du parsing de '%s'", file.filename)
-        raise HTTPException(status_code=500, detail=f"Erreur interne de parsing : {exc}")
-
     if not transactions:
-        raise HTTPException(status_code=422, detail="Aucune transaction exploitable trouvée dans le CSV.")
+        raise HTTPException(status_code=422, detail="Aucune transaction exploitable trouvée.")
 
     return UploadCSVResponse(
         filename=file.filename,
@@ -353,17 +410,10 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
     )
 
 
-@app.post(
-    "/api/v1/classify",
-    tags=["classification"],
-    summary="Classifie des transactions vers le PCG via le LLM local",
-)
+@app.post("/api/v1/classify", tags=["classification"],
+          summary="Classifie des transactions vers le PCG via le LLM local")
 async def classify(request: ClassifyRequest) -> JSONResponse:
-    """
-    Prend une liste de transactions (issue de /upload-csv) et renvoie pour
-    chacune : compte_pcg, libelle_compte, confidence, explication, statut
-    ('auto_validated' si confiance >= seuil, sinon 'needs_review').
-    """
+    global _last_classified
     classifier = get_classifier()
     try:
         results = classifier.classify_transactions([t.model_dump() for t in request.transactions])
@@ -371,13 +421,247 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
         logger.exception("Échec de la classification")
         raise HTTPException(status_code=500, detail=f"Erreur de classification : {exc}")
 
+    _last_classified = results
+    # Persistance best-effort
+    try:
+        company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
+        await get_db().save_transactions(company["id"], results)
+    except Exception as exc:
+        logger.warning("Persistance classification ignorée : %s", exc)
+
     summary = {
         "total": len(results),
         "auto_validated": sum(1 for r in results if r["statut"] == "auto_validated"),
         "needs_review": sum(1 for r in results if r["statut"] == "needs_review"),
     }
-    logger.info("Classification terminée : %s", summary)
     return JSONResponse({"status": "success", "summary": summary, "results": results})
+
+
+# ---------------------------------------------------------------------------
+# Validation -> écritures comptables (moteur déterministe)
+# ---------------------------------------------------------------------------
+@app.post("/api/v1/transactions/validate", tags=["comptabilite"],
+          summary="Valide les transactions et génère les écritures en partie double")
+async def validate_transactions(request: ValidateRequest) -> JSONResponse:
+    engine = get_engine()
+
+    # Source : body fourni, sinon cache de la dernière classification
+    source = [t.model_dump() for t in request.source] if request.source else list(_last_classified)
+    if not source:
+        raise HTTPException(
+            status_code=400,
+            detail="Aucune transaction disponible : passer 'source' ou appeler /classify d'abord.",
+        )
+    by_id = {int(t["id"]): t for t in source}
+
+    to_post: list[dict] = []
+    corrected = rejected = 0
+    for item in request.transactions:
+        tx = by_id.get(item.id)
+        if tx is None or not item.validated:
+            rejected += 1
+            continue
+        if item.compte_pcg:
+            tx = {**tx, "compte_pcg": item.compte_pcg}
+            corrected += 1
+        to_post.append(tx)
+
+    if not to_post:
+        raise HTTPException(status_code=422, detail="Aucune transaction validée à enregistrer.")
+
+    try:
+        entries = engine.import_transactions(
+            to_post, tva_included=request.tva_included, tva_rate=request.tva_rate
+        )
+    except Exception as exc:
+        logger.exception("Échec de génération des écritures")
+        raise HTTPException(status_code=500, detail=f"Erreur moteur comptable : {exc}")
+
+    return JSONResponse({
+        "status": "success",
+        "entries_created": len(entries),
+        "compte_corrected": corrected,
+        "rejected": rejected,
+        "journal_balanced": all(e.is_balanced() for e in entries),
+        "total_entries_in_journal": len(engine.entries),
+    })
+
+
+# ---------------------------------------------------------------------------
+# Balance & FEC
+# ---------------------------------------------------------------------------
+@app.get("/api/v1/balance", tags=["comptabilite"], summary="Balance Générale")
+async def balance() -> dict:
+    engine = get_engine()
+    bal = engine.generate_balance()
+    totals = engine.class_totals()
+    return {
+        "status": "success",
+        "balance": bal,
+        "par_classe": {k: str(v) for k, v in totals.items()},
+        "nb_ecritures": len(engine.entries),
+    }
+
+
+@app.get("/api/v1/export/fec", tags=["export"], summary="Export FEC conforme DGFiP")
+async def export_fec(
+    year: str = Query(default="", description="Année de l'exercice (JJJJ)"),
+    check: bool = Query(default=False, description="Inclure le rapport d'auto-contrôle en JSON"),
+):
+    engine = get_engine()
+    if not engine.entries:
+        raise HTTPException(status_code=422, detail="Aucune écriture comptable à exporter.")
+    fec_text = _fec.generate(engine)
+    validation = FECGenerator.validate(fec_text)
+    if check:
+        return {"status": "success", "validation": validation, "apercu": fec_text[:2000]}
+    if not validation["ok"]:
+        logger.warning("FEC auto-contrôle : %s", validation["erreurs"])
+    filename = f"FEC{year}.txt" if year else "FEC.txt"
+    return Response(
+        content=_fec.generate_bytes(engine),          # UTF-8 AVEC BOM
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Documents INPI
+# ---------------------------------------------------------------------------
+def _doc_response(html: str, fmt: str, basename: str) -> Response:
+    if fmt.lower() == "pdf":
+        try:
+            pdf = html_to_pdf(html)
+            return Response(
+                content=pdf,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename="{basename}.pdf"'},
+            )
+        except RuntimeError as exc:   # weasyprint absent
+            logger.warning("PDF indisponible (%s) -> renvoi HTML", exc)
+    return HTMLResponse(html)
+
+
+@app.post("/api/v1/documents/company", tags=["documents"],
+          summary="Définit les informations société utilisées dans les documents")
+async def set_company(info: CompanyInfo) -> dict:
+    global _company_info
+    _company_info = info.model_dump()
+    try:
+        await get_db().upsert_company(_company_info)
+    except Exception as exc:
+        logger.warning("Persistance société ignorée : %s", exc)
+    return {"status": "success", "company": _company_info}
+
+
+@app.get("/api/v1/documents/balance-sheet", tags=["documents"],
+         summary="Bilan (HTML imprimable A4 ou PDF)")
+async def document_balance_sheet(
+    format: str = Query("html", pattern="^(html|pdf)$"),
+) -> Response:
+    bilan = generate_balance_sheet(get_engine())
+    html = render_bilan(bilan, _company_info)
+    return _doc_response(html, format, "bilan")
+
+
+@app.get("/api/v1/documents/income-statement", tags=["documents"],
+         summary="Compte de résultat + SIG (HTML A4 ou PDF)")
+async def document_income_statement(
+    format: str = Query("html", pattern="^(html|pdf)$"),
+) -> Response:
+    cr = generate_income_statement(get_engine())
+    html = render_compte_resultat(cr, _company_info)
+    return _doc_response(html, format, "compte_resultat")
+
+
+@app.get("/api/v1/documents/pv-ag", tags=["documents"],
+         summary="PV d'AG (résolutions rédigées par LLM qwen2.5:32b, fallback textes standards)")
+async def document_pv_ag(
+    format: str = Query("html", pattern="^(html|pdf)$"),
+    use_llm: bool = Query(True, description="Rédiger via Ollama (sinon textes standards)"),
+) -> Response:
+    from app.services.inpi_documents import DEFAULT_FISCAL_YEAR
+    bilan = generate_balance_sheet(get_engine())
+    cr = generate_income_statement(get_engine())
+    resolutions = None
+    if use_llm:
+        try:
+            from app.services.llm_document_writer import LLMDocumentWriter
+            writer = LLMDocumentWriter()
+            resolutions = writer.write_pv_ag(_company_info, DEFAULT_FISCAL_YEAR, bilan, cr)["resolutions"]
+        except Exception as exc:
+            logger.warning("LLM documents indisponible (%s) -> textes standards", exc)
+    html = render_pv_ag(bilan, cr, _company_info, llm_resolutions=resolutions)
+    return _doc_response(html, format, "pv_ag")
+
+
+@app.get("/api/v1/documents/confidentiality", tags=["documents"],
+         summary="Mention / déclaration de confidentialité (HTML A4 ou PDF)")
+async def document_confidentiality(
+    format: str = Query("html", pattern="^(html|pdf)$"),
+    use_llm: bool = Query(True),
+) -> Response:
+    from app.services.inpi_documents import DEFAULT_FISCAL_YEAR
+    conf_html = None
+    if use_llm:
+        try:
+            from app.services.llm_document_writer import LLMDocumentWriter
+            conf_html = LLMDocumentWriter().write_confidentiality(_company_info, DEFAULT_FISCAL_YEAR)
+        except Exception as exc:
+            logger.warning("LLM confidentialité indisponible (%s)", exc)
+    html = render_confidentialite(_company_info, llm_html=conf_html)
+    return _doc_response(html, format, "confidentialite")
+
+
+@app.get("/api/v1/documents/export-pdf", tags=["documents"],
+         summary="Dossier complet (bilan + CR + PV AG + confidentialité) en PDF unique")
+async def documents_export_pdf(
+    use_llm: bool = Query(False, description="Activer la rédaction LLM des résolutions"),
+) -> Response:
+    from app.services.inpi_documents import DEFAULT_FISCAL_YEAR
+    engine = get_engine()
+    bilan = generate_balance_sheet(engine)
+    cr = generate_income_statement(engine)
+
+    resolutions = None
+    conf_text = None
+    if use_llm:
+        try:
+            from app.services.llm_document_writer import LLMDocumentWriter
+            writer = LLMDocumentWriter()
+            resolutions = writer.write_pv_ag(_company_info, DEFAULT_FISCAL_YEAR, bilan, cr)["resolutions"]
+            conf_text = writer.write_confidentiality(_company_info, DEFAULT_FISCAL_YEAR)
+        except Exception as exc:
+            logger.warning("LLM documents indisponible (%s)", exc)
+
+    pages = [
+        render_bilan(bilan, _company_info),
+        render_compte_resultat(cr, _company_info),
+        render_pv_ag(bilan, cr, _company_info, llm_resolutions=resolutions),
+        render_confidentialite(_company_info, llm_html=conf_text),
+    ]
+    try:
+        from weasyprint import HTML as WHTML
+    except RuntimeError as exc:  # ImportError propagé par html_to_pdf
+        raise HTTPException(status_code=503, detail=str(exc))
+    try:
+        import pypdf
+        writer_pdf = pypdf.PdfWriter()
+        for page_html in pages:
+            reader = pypdf.PdfReader(io.BytesIO(WHTML(string=page_html).write_pdf()))
+            for p in reader.pages:
+                writer_pdf.add_page(p)
+        buf = io.BytesIO()
+        writer_pdf.write(buf)
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'inline; filename="dossier_inpi.pdf"'},
+        )
+    except ImportError:
+        # pypdf absent : dégradation douce -> bilan seul en PDF
+        logger.warning("pypdf indisponible -> export PDF partiel (bilan seul)")
+        return _doc_response(pages[0], "pdf", "bilan")
 
 
 # ---------------------------------------------------------------------------
@@ -386,7 +670,8 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request, exc: Exception) -> JSONResponse:  # noqa: ANN001
     logger.exception("Erreur non gérée sur %s %s", request.method, request.url.path)
-    return JSONResponse(status_code=500, content={"status": "error", "detail": "Erreur interne du serveur."})
+    return JSONResponse(status_code=500, content={"status": "error",
+                                                  "detail": "Erreur interne du serveur."})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,313 @@
+"""
+AICOUNTING - Couche base de données (Prisma + SQLite)
+=====================================================
+Client Prisma asynchrone en SINGLETON, initialisé au startup FastAPI.
+
+Fonctionnement robuste en 2 niveaux :
+    1. Si le client Prisma généré (`prisma generate`) est disponible et que la
+       variable DATABASE_URL pointe vers une SQLite existante -> utilisation.
+    2. Sinon (dev sans codegen, CI), un fallback aiosqlite crée le même schéma
+       en SQL brut — l'API reste fonctionnelle de bout en bout.
+
+Usage (FastAPI) :
+    from app.models.database import init_db, close_db, get_db
+    @app.on_event("startup")
+    async def _startup(): await init_db()
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+logger = logging.getLogger("aiccounting.db")
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent   # .../backend
+SCHEMA_PATH = BASE_DIR / "prisma" / "schema.prisma"
+
+DEFAULT_DB_PATH = BASE_DIR / "dev.db"
+
+
+def database_url() -> str:
+    """Résout DATABASE_URL (.env) -> file:.../dev.db par défaut."""
+    url = os.getenv("DATABASE_URL", "").strip()
+    if not url:
+        url = f"file:{DEFAULT_DB_PATH}"
+    return url
+
+
+def _sqlite_file(url: str) -> Path:
+    """file:./relative ou file:/abs/path -> Path absolu."""
+    raw = url[len("file:"):] if url.startswith("file:") else url
+    raw = raw.split("?")[0]
+    p = Path(raw)
+    if not p.is_absolute():
+        p = (BASE_DIR / p).resolve()
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Schéma SQL de secours (miroir exact de prisma/schema.prisma)
+# ---------------------------------------------------------------------------
+SQL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS Company (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    legalForm TEXT NOT NULL DEFAULT 'SAS',
+    capital REAL NOT NULL DEFAULT 0,
+    address TEXT, city TEXT, rcs TEXT, siret TEXT, vatNumber TEXT, manager TEXT,
+    createdAt TEXT NOT NULL DEFAULT (datetime('now')),
+    updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS FiscalYear (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    startDate TEXT NOT NULL,
+    endDate TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_fy ON FiscalYear(companyId, startDate, endDate);
+CREATE TABLE IF NOT EXISTS Transaction (
+    id TEXT PRIMARY KEY,
+    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE,
+    fiscalYearId TEXT REFERENCES FiscalYear(id),
+    date TEXT NOT NULL,
+    libelle TEXT NOT NULL,
+    debit REAL NOT NULL DEFAULT 0,
+    credit REAL NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0,
+    comptePcg TEXT, libelleCompte TEXT, confidence REAL, explication TEXT,
+    statut TEXT NOT NULL DEFAULT 'pending',
+    modeleUtilise TEXT,
+    importedAt TEXT NOT NULL DEFAULT (datetime('now')),
+    validatedAt TEXT, entryId TEXT REFERENCES JournalEntry(id)
+);
+CREATE INDEX IF NOT EXISTS ix_tx_company ON Transaction(companyId, date);
+CREATE INDEX IF NOT EXISTS ix_tx_statut ON Transaction(statut);
+CREATE TABLE IF NOT EXISTS JournalEntry (
+    id TEXT PRIMARY KEY,
+    numero INTEGER NOT NULL,
+    journalCode TEXT NOT NULL DEFAULT 'AC',
+    date TEXT NOT NULL,
+    piece TEXT NOT NULL,
+    libelle TEXT NOT NULL,
+    totalDebit REAL NOT NULL,
+    totalCredit REAL NOT NULL,
+    balanced INTEGER NOT NULL DEFAULT 1,
+    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE,
+    fiscalYearId TEXT REFERENCES FiscalYear(id),
+    createdAt TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_entry ON JournalEntry(companyId, journalCode, numero);
+CREATE TABLE IF NOT EXISTS EntryLine (
+    id TEXT PRIMARY KEY,
+    entryId TEXT NOT NULL REFERENCES JournalEntry(id) ON DELETE CASCADE,
+    compte TEXT NOT NULL,
+    libelle TEXT NOT NULL,
+    sens TEXT NOT NULL CHECK (sens IN ('D','C')),
+    montant REAL NOT NULL CHECK (montant >= 0)
+);
+CREATE INDEX IF NOT EXISTS ix_line_entry ON EntryLine(entryId);
+CREATE INDEX IF NOT EXISTS ix_line_compte ON EntryLine(compte);
+CREATE TABLE IF NOT EXISTS Account (
+    id TEXT PRIMARY KEY,
+    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE,
+    number TEXT NOT NULL,
+    label TEXT NOT NULL,
+    pcgClass INTEGER NOT NULL,
+    nature TEXT NOT NULL DEFAULT 'charge',
+    isActive INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_account ON Account(companyId, number);
+"""
+
+
+class DatabaseService:
+    """
+    Singleton d'accès aux données.
+    - `self.prisma` : client Prisma si généré/disponible, sinon None.
+    - Toujours utiliser les helpers SQL fallback via `self.conn()` pour les
+      opérations critiques quand Prisma n'est pas initialisé.
+    """
+
+    _instance: Optional["DatabaseService"] = None
+    _lock = asyncio.Lock()
+
+    def __new__(cls) -> "DatabaseService":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self) -> None:
+        if self._initialized:
+            return
+        self._initialized = True
+        self.url: str = database_url()
+        self.path: Path = _sqlite_file(self.url)
+        self.prisma: Any = None          # Prisma client (si dispo)
+        self._aiosqlite = None           # connexion fallback
+        self.mode: str = "uninitialized"
+
+    # ------------------------------------------------------------------
+    async def connect(self) -> None:
+        """Connexion + création du schéma (idempotent)."""
+        if self.mode != "uninitialized":
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+        # --- Tentative Prisma -----------------------------------------
+        try:
+            from prisma import Prisma  # type: ignore
+            self.prisma = Prisma(log="warning")
+            await self.prisma.connect()
+            self.mode = "prisma"
+            logger.info("Base Prisma connectée (%s)", self.url)
+        except Exception as exc:
+            logger.warning(
+                "Client Prisma indisponible (%s) — activation du fallback aiosqlite. "
+                "Pour activer Prisma : pip install prisma && prisma generate", exc,
+            )
+            self.prisma = None
+
+        # --- Fallback aiosqlite (toujours, pour garantir le schéma) ----
+        import aiosqlite
+        self._aiosqlite = await aiosqlite.connect(str(self.path))
+        self._aiosqlite.row_factory = aiosqlite.Row
+        await self._aiosqlite.executescript(SQL_SCHEMA)
+        await self._aiosqlite.commit()
+        if self.mode == "uninitialized":
+            self.mode = "aiosqlite"
+        logger.info("Schéma SQLite vérifié/créé : %s (mode=%s)", self.path, self.mode)
+
+    async def disconnect(self) -> None:
+        if self.prisma is not None:
+            try:
+                await self.prisma.disconnect()
+            except Exception:
+                pass
+        if self._aiosqlite is not None:
+            await self._aiosqlite.close()
+            self._aiosqlite = None
+        self.mode = "uninitialized"
+        logger.info("Base de données fermée")
+
+    # ------------------------------------------------------------------
+    # Helpers SQL légers (fonctionnent dans les deux modes)
+    # ------------------------------------------------------------------
+    async def fetch_all(self, sql: str, params: tuple = ()) -> list[dict]:
+        assert self._aiosqlite is not None, "DatabaseService.connect() non appelé"
+        async with self._aiosqlite.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+            return [dict(r) for r in rows]
+
+    async def execute(self, sql: str, params: tuple = ()) -> None:
+        assert self._aiosqlite is not None, "DatabaseService.connect() non appelé"
+        await self._aiosqlite.execute(sql, params)
+        await self._aiosqlite.commit()
+
+    # ------------------------------------------------------------------
+    # Opérations métier
+    # ------------------------------------------------------------------
+    async def upsert_company(self, data: dict) -> dict:
+        """Crée/retourne la société par nom."""
+        existing = await self.fetch_all(
+            "SELECT * FROM Company WHERE name = ?", (data["name"],)
+        )
+        if existing:
+            return existing[0]
+        import uuid
+        cid = data.get("id") or uuid.uuid4().hex
+        await self.execute(
+            """INSERT INTO Company (id,name,legalForm,capital,address,city,rcs,siret,vatNumber,manager)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (cid, data["name"], data.get("legal_form", "SAS"), float(data.get("capital", 0)),
+             data.get("address"), data.get("city"), data.get("rcs"), data.get("siret"),
+             data.get("vat_number"), data.get("manager")),
+        )
+        logger.info("Société créée : %s", data["name"])
+        return {"id": cid, **data}
+
+    async def save_transactions(self, company_id: str, transactions: list[dict]) -> int:
+        """Persiste des transactions classifiées ; retourne le nombre inséré."""
+        import uuid
+        n = 0
+        for t in transactions:
+            await self.execute(
+                """INSERT OR REPLACE INTO Transaction
+                   (id,companyId,date,libelle,debit,credit,amount,comptePcg,
+                    libelleCompte,confidence,explication,statut,modeleUtilise)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (uuid.uuid4().hex, company_id, str(t.get("date")), str(t.get("libelle", ""))[:500],
+                 float(t.get("debit", 0)), float(t.get("credit", 0)), float(t.get("montant", 0)),
+                 t.get("compte_pcg"), t.get("libelle_compte"), t.get("confidence"),
+                 t.get("explication"), t.get("statut", "pending"), t.get("modele_utilise")),
+            )
+            n += 1
+        logger.info("%d transaction(s) persistée(s) (company=%s)", n, company_id)
+        return n
+
+    async def validate_transaction(self, tx_id: str, compte_pcg: Optional[str] = None) -> bool:
+        """Marque une transaction comme validée (manuellement ou auto)."""
+        rows = await self.fetch_all("SELECT * FROM Transaction WHERE id = ?", (tx_id,))
+        if not rows:
+            return False
+        compte = compte_pcg or rows[0].get("comptePcg")
+        await self.execute(
+            """UPDATE Transaction
+               SET statut='validated', validatedAt=datetime('now'), comptePcg=?
+               WHERE id=?""",
+            (compte, tx_id),
+        )
+        return True
+
+    async def list_transactions(self, company_id: str, statut: Optional[str] = None) -> list[dict]:
+        if statut:
+            return await self.fetch_all(
+                "SELECT * FROM Transaction WHERE companyId=? AND statut=? ORDER BY date",
+                (company_id, statut),
+            )
+        return await self.fetch_all(
+            "SELECT * FROM Transaction WHERE companyId=? ORDER BY date", (company_id,)
+        )
+
+    async def health(self) -> dict:
+        ok = self._aiosqlite is not None
+        tables = []
+        if ok:
+            tables = [r["name"] for r in await self.fetch_all(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {"connected": ok, "mode": self.mode, "path": str(self.path),
+                "tables": tables, "prisma_available": self.prisma is not None}
+
+
+# ---------------------------------------------------------------------------
+# API module
+# ---------------------------------------------------------------------------
+def get_db() -> DatabaseService:
+    """Accesseur singleton (DI FastAPI friendly)."""
+    return DatabaseService()
+
+
+async def init_db() -> DatabaseService:
+    """À appeler au startup FastAPI : connexion + migration du schéma."""
+    db = get_db()
+    await db.connect()
+    return db
+
+
+async def close_db() -> None:
+    """À appeler au shutdown FastAPI."""
+    await get_db().disconnect()
+
+
+def schema_tables_from_prisma() -> list[str]:
+    """Lit prisma/schema.prisma et retourne les noms de modèles (contrôle cohérence)."""
+    if not SCHEMA_PATH.exists():
+        return []
+    return re.findall(r"^model\s+(\w+)\s*\{", SCHEMA_PATH.read_text(encoding="utf-8"), re.M)

@@ -1,0 +1,87 @@
+{# AICOUNTING — gabarit commun documents INPI (A4, @media print) #}
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>{% block title %}Document{% endblock %} — {{ company.name if company else "AICOUNTING" }}</title>
+<style>
+  /* ---------- Écran ---------- */
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+    color: #1a1a2e; margin: 0; background: #f3f4f6;
+    font-size: 12pt; line-height: 1.5;
+  }
+  .page {
+    background: #fff; width: 210mm; min-height: 297mm; margin: 10mm auto;
+    padding: 18mm 16mm; box-shadow: 0 2px 12px rgba(0,0,0,.15);
+  }
+  header.doc-header {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    border-bottom: 3px solid #1e3a8a; padding-bottom: 8mm; margin-bottom: 8mm;
+  }
+  .company-block h1 { margin: 0; font-size: 18pt; color: #1e3a8a; }
+  .company-block p { margin: 1mm 0; font-size: 9.5pt; color: #444; }
+  .doc-meta { text-align: right; font-size: 9pt; color: #555; }
+  h2.section {
+    font-size: 14pt; color: #1e3a8a; border-left: 5px solid #1e3a8a;
+    padding-left: 4mm; margin: 8mm 0 4mm;
+  }
+  table.fin { width: 100%; border-collapse: collapse; margin: 4mm 0; font-size: 10.5pt; }
+  table.fin th {
+    background: #1e3a8a; color: #fff; padding: 2.5mm 3mm; text-align: left;
+    font-weight: 600; border: 1px solid #1e3a8a;
+  }
+  table.fin td { padding: 2mm 3mm; border: 1px solid #d1d5db; }
+  table.fin td.num, table.fin th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.fin tr.total td { font-weight: 700; background: #eef2ff; border-top: 2px solid #1e3a8a; }
+  table.fin tr.sub td { font-style: italic; background: #f9fafb; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; }
+  footer.doc-footer {
+    margin-top: 10mm; border-top: 1px solid #9ca3af; padding-top: 3mm;
+    font-size: 8.5pt; color: #6b7280; display: flex; justify-content: space-between;
+  }
+  .signature-zone { margin-top: 12mm; display: flex; justify-content: space-between; }
+  .signature-box { width: 45%; text-align: center; font-size: 10pt; }
+  .signature-box .line { border-top: 1px solid #333; margin-top: 18mm; padding-top: 2mm; }
+  .stamp { color:#b91c1c; border:2px dashed #b91c1c; padding:2mm 4mm; display:inline-block;
+           font-size:9pt; transform: rotate(-2deg); }
+  /* ---------- Impression A4 ---------- */
+  @media print {
+    @page { size: A4 portrait; margin: 15mm 12mm; }
+    body { background: #fff; font-size: 10.5pt; }
+    .page { width: auto; min-height: auto; margin: 0; padding: 0; box-shadow: none; }
+    h2.section { page-break-after: avoid; }
+    table.fin { page-break-inside: auto; }
+    table.fin tr { page-break-inside: avoid; }
+    footer.doc-footer { position: fixed; bottom: 0; left: 0; right: 0; }
+  }
+</style>
+{% block extra_style %}{% endblock %}
+</head>
+<body>
+<div class="page">
+  <header class="doc-header">
+    <div class="company-block">
+      <h1>{{ company.name | default("Société") }}</h1>
+      <p>{{ company.legal_form | default("SAS") }} au capital de {{ company.capital | default("—") }} €</p>
+      <p>{{ company.address | default("Adresse") }}</p>
+      <p>RCS {{ company.city | default("") }} {{ company.rcs | default("—") }} — SIRET {{ company.siret | default("—") }}</p>
+      <p>N° TVA intracommunautaire : {{ company.vat_number | default("—") }}</p>
+    </div>
+    <div class="doc-meta">
+      <strong>{% block doc_title %}Document{% endblock %}</strong><br>
+      Exercice : {{ fiscal_year.start_date | default("—") }} → {{ fiscal_year.end_date | default("—") }}<br>
+      Édité le : {{ generated_at | default("") }}
+    </div>
+  </header>
+
+  {% block content %}{% endblock %}
+
+  <footer class="doc-footer">
+    <span>{{ company.name | default("AICOUNTING") }} — {% block footer_ref %}Document généré par AICOUNTING{% endblock %}</span>
+    <span>Page <span class="pagenum"></span></span>
+  </footer>
+</div>
+</body>
+</html>
