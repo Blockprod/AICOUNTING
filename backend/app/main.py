@@ -27,13 +27,15 @@ import io
 import logging
 import os
 import re
+import secrets
 import unicodedata
 from pathlib import Path
 from typing import Any, Optional, Union
 
+import anyio
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -91,15 +93,35 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+# ---------------------------------------------------------------------------
+# Validation des origines CORS (jamais "*" avec credentials -> fallback sûr)
+# ---------------------------------------------------------------------------
+DEFAULT_CORS_ORIGIN = "http://localhost:3000"
+
+
+def _validate_cors_origins(raw: str) -> list[str]:
+    """Valide la liste d'origines CORS fournie (env var CORS_ALLOWED_ORIGINS).
+
+    - Rejette "*" et "null" : incompatibles avec allow_credentials=True
+      (faille de sécurité) ; log CRITICAL et retourne le fallback sûr.
+    - Retourne la liste des origines propres conservées sinon.
+    """
+    origins = [o.strip() for o in str(raw).split(",") if o.strip()]
+    if not origins or "*" in origins or "null" in origins:
+        logger.critical(
+            "CORS_ALLOWED_ORIGINS invalide ou trop permissif (%r) : "
+            "l'origine '*' est refusée car incompatible avec les credentials. "
+            "Fallback sur %r.",
+            raw, DEFAULT_CORS_ORIGIN,
+        )
+        return [DEFAULT_CORS_ORIGIN]
+    return origins
+
+
 # CORS (frontend Next.js sur http://localhost:3000)
-ALLOWED_ORIGINS = [
-    o.strip()
-    for o in os.getenv(
-        "CORS_ALLOWED_ORIGINS",
-        "http://localhost:3000,http://127.0.0.1:3000",
-    ).split(",")
-    if o.strip()
-]
+ALLOWED_ORIGINS = _validate_cors_origins(
+    os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -107,6 +129,48 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------------------------------------------------------------------------
+# Authentification Bearer (optionnelle) : middleware + comparaison temps constant
+# ---------------------------------------------------------------------------
+API_TOKEN: str = os.getenv("AICOUNTING_API_TOKEN", "")
+
+PUBLIC_PATHS: set[str] = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """Exige un header 'Authorization: Bearer <token>' sur les routes /api/.
+
+    - Token vide (AICOUNTING_API_TOKEN non défini) => auth désactivée (dev local).
+    - Routes publiques (PUBLIC_PATHS) exemptées.
+    - Pré-vol OPTIONS (CORS) exempté.
+    - Comparaison via secrets.compare_digest (résistance temporelle).
+    """
+    if not API_TOKEN:
+        return await call_next(request)
+    path = request.url.path
+    if request.method == "OPTIONS" or path in PUBLIC_PATHS or not path.startswith("/api/"):
+        return await call_next(request)
+    auth = request.headers.get("authorization", "")
+    scheme, _, provided = auth.partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(
+        provided.strip(), API_TOKEN
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"status": "error", "detail": "Token d'authentification manquant ou invalide."},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await call_next(request)
+
+
+def safe_name(filename: Optional[str]) -> str:
+    """Assainit un nom de fichier uploadé : chemin, caractères de traversée
+    et caractères interdits supprimés. Retourne 'upload.csv' si vide."""
+    name = Path(str(filename or "")).name                      # strip chemins (../, /, \\)
+    name = re.sub(r"[^A-Za-z0-9._\- ]", "_", name).strip(". ")  # anti-traversée / points leaders
+    return name or "upload.csv"
 
 
 # ---------------------------------------------------------------------------
@@ -409,27 +473,37 @@ async def health() -> JSONResponse:
           response_model_exclude_none=True, tags=["csv"],
           summary="Uploader et parser un CSV bancaire")
 async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
+    # Garde content-type : accepter uniquement les types texte/CSV plausibles
+    ctype = (file.content_type or "").lower().split(";")[0].strip()
+    if ctype and ctype not in ("text/csv", "text/plain", "application/csv",
+                               "application/vnd.ms-excel", ""):
+        raise HTTPException(
+            status_code=415,
+            detail=f"Type MIME non supporté : '{ctype}'. Fournir un fichier CSV (text/csv).",
+        )
     if not file.filename or not file.filename.lower().endswith((".csv", ".txt")):
         raise HTTPException(
             status_code=400,
             detail=f"Type de fichier non supporté : '{file.filename}'. Fournir un fichier .csv",
         )
+    # Nom assaini (anti path-traversal) + lecture bornée (+1 octet pour détection 413)
+    filename = safe_name(file.filename)
     max_bytes = int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")) * 1024 * 1024
-    content = await file.read()
+    content = await file.read(max_bytes + 1)
     if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail="Fichier trop volumineux.")
     if not content.strip():
         raise HTTPException(status_code=400, detail="Le fichier est vide.")
 
     try:
-        transactions = parse_bank_csv(content, file.filename)
+        transactions = await anyio.to_thread.run_sync(parse_bank_csv, content, filename)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     if not transactions:
         raise HTTPException(status_code=422, detail="Aucune transaction exploitable trouvée.")
 
     return UploadCSVResponse(
-        filename=file.filename,
+        filename=filename,
         nb_transactions=len(transactions),
         total_debit=round(sum(t["debit"] for t in transactions), 2),
         total_credit=round(sum(t["credit"] for t in transactions), 2),
@@ -444,7 +518,10 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
     global _last_classified
     classifier = get_classifier()
     try:
-        results = classifier.classify_transactions([t.model_dump() for t in request.transactions])
+        # LLM (bloquant réseau) hors de la boucle événementielle
+        results = await anyio.to_thread.run_sync(
+            classifier.classify_transactions, [t.model_dump() for t in request.transactions]
+        )
     except Exception as exc:
         logger.exception("Échec de la classification")
         raise HTTPException(status_code=500, detail=f"Erreur de classification : {exc}")

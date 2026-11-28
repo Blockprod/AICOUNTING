@@ -514,6 +514,73 @@ class TestAPI:
         assert r.status_code == 200
         assert r.content.startswith(b"%PDF")
 
+    # ---------------- Tests de sécurité (hardening main.py) ----------------
+    def test_auth_middleware_rejet_sans_token(self, client, monkeypatch):
+        """Middleware Bearer : 401 sans token / mauvais token, 200 avec le bon,
+        /health public, pré-vol OPTIONS CORS exempté."""
+        monkeypatch.setattr("app.main.API_TOKEN", "test-token-123")
+        txs = [{"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON", "debit": 120.0,
+                "credit": 0.0, "montant": -120.0}]
+        payload = {"transactions": txs}
+
+        # 1) Aucun header Authorization -> 401
+        r = client.post("/api/v1/classify", json=payload)
+        assert r.status_code == 401
+
+        # 2) Mauvais token -> 401
+        r = client.post("/api/v1/classify", json=payload,
+                        headers={"Authorization": "Bearer mauvais-token"})
+        assert r.status_code == 401
+
+        # 3) Bon token -> 200
+        r = client.post("/api/v1/classify", json=payload,
+                        headers={"Authorization": "Bearer test-token-123"})
+        assert r.status_code == 200
+
+        # 4) Route publique /health sans token -> 200
+        r = client.get("/health")
+        assert r.status_code == 200
+
+        # 5) Pré-vol CORS OPTIONS sans token -> jamais 401
+        r = client.options("/api/v1/classify",
+                           headers={"Origin": "http://localhost:3000",
+                                    "Access-Control-Request-Method": "POST"})
+        assert r.status_code != 401
+
+    def test_upload_csv_trop_volumineux(self, client, monkeypatch):
+        """Upload dépassant MAX_UPLOAD_SIZE_MB -> 413 (lecture bornée +1 octet)."""
+        monkeypatch.setenv("MAX_UPLOAD_SIZE_MB", "0")   # limite ~ 0 Mo -> tout fichier > 0 octet
+        big = b"Date;Libelle;Debit;Credit\n" + b"x" * 200
+        r = client.post("/api/v1/upload-csv",
+                        files={"file": ("bank.csv", big, "text/csv")})
+        assert r.status_code == 413
+
+    def test_upload_csv_filename_sanitise(self, client):
+        """Path traversal dans le nom de fichier : le filename retourné est assaini."""
+        r = client.post("/api/v1/upload-csv",
+                        files={"file": ("../../../etc/passwd.csv",
+                                        CSV_SAMPLE.encode("utf-8"), "text/csv")})
+        assert r.status_code == 200
+        name = r.json()["filename"]
+        assert "/" not in name
+        assert "\\" not in name
+        assert ".." not in name
+
+    def test_cors_origine_validee(self, caplog):
+        """_validate_cors_origins : '*' rejeté (CRITICAL + fallback), origines valides conservées."""
+        import logging as _logging
+
+        import app.main as main_module
+
+        with caplog.at_level(_logging.CRITICAL, logger="aiccounting.api"):
+            result = main_module._validate_cors_origins("*")
+        assert result == ["http://localhost:3000"]
+        assert any(rec.levelno == _logging.CRITICAL for rec in caplog.records)
+
+        ok = main_module._validate_cors_origins(
+            "http://localhost:3000, https://app.exemple.fr")
+        assert ok == ["http://localhost:3000", "https://app.exemple.fr"]
+
 
 # ---------------------------------------------------------------------------
 # Sanitization LLM (P0 #5) — regex comptes PCG 2..8 chiffres + fallback forcé

@@ -12,6 +12,10 @@ import type {
  */
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+// Token Bearer optionnel (doit correspondre à AICOUNTING_API_TOKEN du backend).
+// Vide => header Authorization non envoyé (auth désactivée côté backend).
+const API_TOKEN = process.env.NEXT_PUBLIC_API_TOKEN ?? "";
+
 export class ApiError extends Error {
   status: number;
   detail?: string;
@@ -43,7 +47,11 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 120_000)
     const res = await fetch(`${API_URL}${path}`, {
       ...init,
       signal: controller.signal,
-      headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+      headers: {
+        Accept: "application/json",
+        ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
+        ...(init?.headers ?? {}),
+      },
     });
     if (!res.ok) await parseError(res);
     return (await res.json()) as T;
