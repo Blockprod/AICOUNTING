@@ -27,16 +27,19 @@ import io
 import logging
 import os
 import re
+import secrets
 import unicodedata
 from pathlib import Path
 from typing import Any, Optional, Union
 
+import anyio
 import pandas as pd
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.requests import Request
 
 # ---------------------------------------------------------------------------
 # Configuration .env (backend/.env puis racine projet)
@@ -91,15 +94,34 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# CORS (frontend Next.js sur http://localhost:3000)
-ALLOWED_ORIGINS = [
-    o.strip()
-    for o in os.getenv(
-        "CORS_ALLOWED_ORIGINS",
-        "http://localhost:3000,http://127.0.0.1:3000",
-    ).split(",")
-    if o.strip()
-]
+# ---------------------------------------------------------------------------
+# CORS (frontend Next.js sur http://localhost:3000) — P1 #17 : garde-fou "*"
+# ---------------------------------------------------------------------------
+# "*" est INCOMPATIBLE avec allow_credentials=True (vol de données possible
+# depuis n'importe quelle origine) : on refuse et on retombe sur localhost.
+DEFAULT_CORS_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
+
+
+def _validate_cors_origins(raw: Optional[str] = None) -> list[str]:
+    """Valide CORS_ALLOWED_ORIGINS : rejette '*' (allow_credentials=True) et
+    retourne une liste d'origines sûres (fallback localhost)."""
+    _origins = [
+        o.strip()
+        for o in (raw if raw is not None
+                  else os.getenv("CORS_ALLOWED_ORIGINS", DEFAULT_CORS_ORIGINS)).split(",")
+        if o.strip()
+    ]
+    if "*" in _origins:
+        logger.critical(
+            "CORS_ALLOWED_ORIGINS contient '*' — désactivé en production, "
+            "fallback sur localhost:3000"
+        )
+        _origins = ["http://localhost:3000"]
+    return _origins or ["http://localhost:3000"]
+
+
+ALLOWED_ORIGINS = _validate_cors_origins()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -107,6 +129,43 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ---------------------------------------------------------------------------
+# Authentification Bearer token (P0 #6)
+# ---------------------------------------------------------------------------
+# Jeton d'accès à l'API (laisser vide en dev pour désactiver l'auth).
+# Comparaison constante via secrets.compare_digest (anti timing-attack).
+API_TOKEN = os.getenv("AICOUNTING_API_TOKEN", "")
+
+# Routes publiques, accessibles sans jeton.
+PUBLIC_PATHS = {"/", "/health", "/docs", "/openapi.json", "/redoc"}
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """Exige un header ``Authorization: Bearer <AICOUNTING_API_TOKEN>`` sur
+    toutes les routes non publiques dès qu'un token est configuré.
+
+    ⚠️ Ajouté APRÈS le CORSMiddleware : Starlette applique les middlewares
+    dans l'ordre inverse de leur ajout, donc la chaîne d'exécution est
+    CORS -> Auth -> route (les réponses 401 passent par CORS et sont
+    correctement lisible par le frontend).
+    """
+    # Les requêtes OPTIONS (preflight CORS) ne portent jamais d'Authorization.
+    if (
+        API_TOKEN
+        and request.method != "OPTIONS"
+        and request.url.path not in PUBLIC_PATHS
+    ):
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer ") or not secrets.compare_digest(
+            auth_header[7:], API_TOKEN
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Non autorisé"},
+            )
+    return await call_next(request)
 
 
 # ---------------------------------------------------------------------------
@@ -412,24 +471,44 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
     if not file.filename or not file.filename.lower().endswith((".csv", ".txt")):
         raise HTTPException(
             status_code=400,
-            detail=f"Type de fichier non supporté : '{file.filename}'. Fournir un fichier .csv",
+            detail="Type de fichier non supporté. Fournir un fichier .csv",
         )
+
+    # --- P1 #10 : garde content-type (types texte/CSV acceptés) ------------
+    if file.content_type not in (
+        "text/csv", "text/plain",
+        "application/vnd.ms-excel",
+        "text/tab-separated-values", None
+    ):
+        raise HTTPException(status_code=415, detail="Type de fichier non supporté.")
+
+    # --- P1 #10 : sanitisation du nom de fichier (anti path traversal / XSS)
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(file.filename).name)[:120]
+
     max_bytes = int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")) * 1024 * 1024
-    content = await file.read()
+    # Lecture bornée : on ne charge jamais plus de max_bytes + 1 en mémoire
+    # (anti DoS mémoire sur fichiers volumineux).
+    content = await file.read(max_bytes + 1)
     if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail="Fichier trop volumineux.")
     if not content.strip():
         raise HTTPException(status_code=400, detail="Le fichier est vide.")
 
     try:
-        transactions = parse_bank_csv(content, file.filename)
+        # P1 #8 : parsing CPU-bound (pandas) hors de l'event loop.
+        transactions = await anyio.to_thread.run_sync(parse_bank_csv, content, safe_name)
     except ValueError as exc:
+        # Message d'entrée utilisateur attendu (colonnes manquantes, encodage…)
         raise HTTPException(status_code=422, detail=str(exc))
+    except Exception:
+        logger.exception("Échec du traitement du fichier CSV '%s'", safe_name)
+        raise HTTPException(status_code=500,
+                            detail="Erreur interne lors du traitement du fichier CSV.")
     if not transactions:
         raise HTTPException(status_code=422, detail="Aucune transaction exploitable trouvée.")
 
     return UploadCSVResponse(
-        filename=file.filename,
+        filename=safe_name,
         nb_transactions=len(transactions),
         total_debit=round(sum(t["debit"] for t in transactions), 2),
         total_credit=round(sum(t["credit"] for t in transactions), 2),
@@ -444,10 +523,15 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
     global _last_classified
     classifier = get_classifier()
     try:
-        results = classifier.classify_transactions([t.model_dump() for t in request.transactions])
-    except Exception as exc:
+        # P1 #8 : classification bloquante (LLM/Ollama) hors de l'event loop.
+        results = await anyio.to_thread.run_sync(
+            classifier.classify_transactions, [t.model_dump() for t in request.transactions]
+        )
+    except Exception:
+        # P0 #3 : jamais exposer l'exception brute (chemins, hôtes, stack) au client.
         logger.exception("Échec de la classification")
-        raise HTTPException(status_code=500, detail=f"Erreur de classification : {exc}")
+        raise HTTPException(status_code=500,
+                            detail="Erreur interne lors de la classification.")
 
     _last_classified = results
     # Persistance best-effort
@@ -520,12 +604,17 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
         raise HTTPException(status_code=422, detail="Aucune transaction validée à enregistrer.")
 
     try:
-        entries = engine.import_transactions(
-            to_post, tva_included=request.tva_included, tva_rate=request.tva_rate
+        # P1 #8 : moteur comptable (CPU) hors de l'event loop.
+        entries = await anyio.to_thread.run_sync(
+            lambda: engine.import_transactions(
+                to_post, tva_included=request.tva_included, tva_rate=request.tva_rate
+            )
         )
-    except Exception as exc:
+    except Exception:
+        # P0 #3 : détail interne journalisé uniquement, jamais exposé au client.
         logger.exception("Échec de génération des écritures")
-        raise HTTPException(status_code=500, detail=f"Erreur moteur comptable : {exc}")
+        raise HTTPException(status_code=500,
+                            detail="Erreur interne lors de la génération des écritures.")
 
     return JSONResponse({
         "status": "success",
@@ -561,15 +650,23 @@ async def export_fec(
     engine = get_engine()
     if not engine.entries:
         raise HTTPException(status_code=422, detail="Aucune écriture comptable à exporter.")
-    fec_text = _fec.generate(engine)
-    validation = FECGenerator.validate(fec_text)
+    try:
+        # P1 #8 : génération + auto-contrôle FEC (CPU-bound) hors de l'event loop.
+        fec_text, fec_bytes = await anyio.to_thread.run_sync(
+            lambda: (_fec.generate(engine), _fec.generate_bytes(engine))
+        )
+        validation = await anyio.to_thread.run_sync(FECGenerator.validate, fec_text)
+    except Exception:
+        logger.exception("Échec de la génération du FEC")
+        raise HTTPException(status_code=500,
+                            detail="Erreur interne lors de la génération du FEC.")
     if check:
         return {"status": "success", "validation": validation, "apercu": fec_text[:2000]}
     if not validation["ok"]:
         logger.warning("FEC auto-contrôle : %s", validation["erreurs"])
     filename = f"FEC{year}.txt" if year else "FEC.txt"
     return Response(
-        content=_fec.generate_bytes(engine),          # UTF-8 AVEC BOM
+        content=fec_bytes,                            # UTF-8 AVEC BOM
         media_type="text/tab-separated-values; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -578,17 +675,28 @@ async def export_fec(
 # ---------------------------------------------------------------------------
 # Documents INPI
 # ---------------------------------------------------------------------------
-def _doc_response(html: str, fmt: str, basename: str) -> Response:
+async def _render_doc_pdf(html: str, basename: str) -> Response:
+    """P1 #8 : rendu PDF WeasyPrint (bloquant) exécuté dans un thread."""
+    try:
+        pdf = await anyio.to_thread.run_sync(html_to_pdf, html)
+    except RuntimeError as exc:       # weasyprint/GTK absent
+        logger.warning("PDF indisponible (%s) -> renvoi HTML", exc)
+        return HTMLResponse(html)
+    except Exception:
+        logger.exception("Échec du rendu PDF '%s'", basename)
+        raise HTTPException(status_code=500,
+                            detail="Erreur interne lors du rendu PDF.")
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{basename}.pdf"'},
+    )
+
+
+async def _doc_or_pdf(html: str, fmt: str, basename: str) -> Response:
+    """Retourne le HTML demandé, ou le PDF rendu hors event loop si fmt=pdf."""
     if fmt.lower() == "pdf":
-        try:
-            pdf = html_to_pdf(html)
-            return Response(
-                content=pdf,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="{basename}.pdf"'},
-            )
-        except RuntimeError as exc:   # weasyprint absent
-            logger.warning("PDF indisponible (%s) -> renvoi HTML", exc)
+        return await _render_doc_pdf(html, basename)
     return HTMLResponse(html)
 
 
@@ -609,9 +717,10 @@ async def set_company(info: CompanyInfo) -> dict:
 async def document_balance_sheet(
     format: str = Query("html", pattern="^(html|pdf)$"),
 ) -> Response:
-    bilan = generate_balance_sheet(get_engine())
-    html = render_bilan(bilan, _company_info)
-    return _doc_response(html, format, "bilan")
+    # P1 #8 : calculs états financiers (CPU) hors de l'event loop.
+    bilan = await anyio.to_thread.run_sync(generate_balance_sheet, get_engine())
+    html = await anyio.to_thread.run_sync(render_bilan, bilan, _company_info)
+    return await _doc_or_pdf(html, format, "bilan")
 
 
 @app.get("/api/v1/documents/income-statement", tags=["documents"],
@@ -619,9 +728,10 @@ async def document_balance_sheet(
 async def document_income_statement(
     format: str = Query("html", pattern="^(html|pdf)$"),
 ) -> Response:
-    cr = generate_income_statement(get_engine())
-    html = render_compte_resultat(cr, _company_info)
-    return _doc_response(html, format, "compte_resultat")
+    # P1 #8 : calculs + rendu hors de l'event loop.
+    cr = await anyio.to_thread.run_sync(generate_income_statement, get_engine())
+    html = await anyio.to_thread.run_sync(render_compte_resultat, cr, _company_info)
+    return await _doc_or_pdf(html, format, "compte_resultat")
 
 
 @app.get("/api/v1/documents/pv-ag", tags=["documents"],
@@ -631,18 +741,25 @@ async def document_pv_ag(
     use_llm: bool = Query(True, description="Rédiger via Ollama (sinon textes standards)"),
 ) -> Response:
     from app.services.inpi_documents import DEFAULT_FISCAL_YEAR
-    bilan = generate_balance_sheet(get_engine())
-    cr = generate_income_statement(get_engine())
+    # P1 #8 : calculs + rédaction LLM + rendu hors de l'event loop.
+    bilan = await anyio.to_thread.run_sync(generate_balance_sheet, get_engine())
+    cr = await anyio.to_thread.run_sync(generate_income_statement, get_engine())
     resolutions = None
     if use_llm:
         try:
             from app.services.llm_document_writer import LLMDocumentWriter
-            writer = LLMDocumentWriter()
-            resolutions = writer.write_pv_ag(_company_info, DEFAULT_FISCAL_YEAR, bilan, cr)["resolutions"]
+
+            def _write_pv() -> dict:
+                writer = LLMDocumentWriter()
+                return writer.write_pv_ag(_company_info, DEFAULT_FISCAL_YEAR, bilan, cr)
+
+            resolutions = (await anyio.to_thread.run_sync(_write_pv))["resolutions"]
         except Exception as exc:
             logger.warning("LLM documents indisponible (%s) -> textes standards", exc)
-    html = render_pv_ag(bilan, cr, _company_info, llm_resolutions=resolutions)
-    return _doc_response(html, format, "pv_ag")
+    html = await anyio.to_thread.run_sync(
+        lambda: render_pv_ag(bilan, cr, _company_info, llm_resolutions=resolutions)
+    )
+    return await _doc_or_pdf(html, format, "pv_ag")
 
 
 @app.get("/api/v1/documents/confidentiality", tags=["documents"],
@@ -656,11 +773,18 @@ async def document_confidentiality(
     if use_llm:
         try:
             from app.services.llm_document_writer import LLMDocumentWriter
-            conf_html = LLMDocumentWriter().write_confidentiality(_company_info, DEFAULT_FISCAL_YEAR)
+            # P1 #8 : appel LLM bloquant hors de l'event loop.
+            conf_html = await anyio.to_thread.run_sync(
+                lambda: LLMDocumentWriter().write_confidentiality(
+                    _company_info, DEFAULT_FISCAL_YEAR
+                )
+            )
         except Exception as exc:
             logger.warning("LLM confidentialité indisponible (%s)", exc)
-    html = render_confidentialite(_company_info, llm_html=conf_html)
-    return _doc_response(html, format, "confidentialite")
+    html = await anyio.to_thread.run_sync(
+        lambda: render_confidentialite(_company_info, llm_html=conf_html)
+    )
+    return await _doc_or_pdf(html, format, "confidentialite")
 
 
 @app.get("/api/v1/documents/export-pdf", tags=["documents"],
@@ -670,48 +794,73 @@ async def documents_export_pdf(
 ) -> Response:
     from app.services.inpi_documents import DEFAULT_FISCAL_YEAR
     engine = get_engine()
-    bilan = generate_balance_sheet(engine)
-    cr = generate_income_statement(engine)
+    # P1 #8 : calculs des états financiers hors de l'event loop.
+    bilan = await anyio.to_thread.run_sync(generate_balance_sheet, engine)
+    cr = await anyio.to_thread.run_sync(generate_income_statement, engine)
 
     resolutions = None
     conf_text = None
     if use_llm:
         try:
             from app.services.llm_document_writer import LLMDocumentWriter
-            writer = LLMDocumentWriter()
-            resolutions = writer.write_pv_ag(_company_info, DEFAULT_FISCAL_YEAR, bilan, cr)["resolutions"]
-            conf_text = writer.write_confidentiality(_company_info, DEFAULT_FISCAL_YEAR)
+
+            def _write_docs() -> tuple:
+                writer = LLMDocumentWriter()
+                return (
+                    writer.write_pv_ag(_company_info, DEFAULT_FISCAL_YEAR, bilan, cr)["resolutions"],
+                    writer.write_confidentiality(_company_info, DEFAULT_FISCAL_YEAR),
+                )
+
+            resolutions, conf_text = await anyio.to_thread.run_sync(_write_docs)
         except Exception as exc:
             logger.warning("LLM documents indisponible (%s)", exc)
 
-    pages = [
-        render_bilan(bilan, _company_info),
-        render_compte_resultat(cr, _company_info),
-        render_pv_ag(bilan, cr, _company_info, llm_resolutions=resolutions),
-        render_confidentialite(_company_info, llm_html=conf_text),
-    ]
+    # P1 #8 : rendus Jinja2 (CPU) hors de l'event loop.
+    pages = list(await anyio.to_thread.run_sync(
+        lambda: [
+            render_bilan(bilan, _company_info),
+            render_compte_resultat(cr, _company_info),
+            render_pv_ag(bilan, cr, _company_info, llm_resolutions=resolutions),
+            render_confidentialite(_company_info, llm_html=conf_text),
+        ]
+    ))
     try:
-        from weasyprint import HTML as WHTML
-    except RuntimeError as exc:  # ImportError propagé par html_to_pdf
-        raise HTTPException(status_code=503, detail=str(exc))
+        from weasyprint import HTML as WHTML  # noqa: F401
+    except (RuntimeError, ImportError) as exc:  # weasyprint/GTK absent
+        logger.warning("WeasyPrint indisponible (%s)", exc)
+        raise HTTPException(status_code=503,
+                            detail="Export PDF temporairement indisponible.")
     try:
         import pypdf
-        writer_pdf = pypdf.PdfWriter()
-        for page_html in pages:
-            reader = pypdf.PdfReader(io.BytesIO(WHTML(string=page_html).write_pdf()))
-            for p in reader.pages:
-                writer_pdf.add_page(p)
-        buf = io.BytesIO()
-        writer_pdf.write(buf)
+
+        def _merge_pdf() -> bytes:
+            """P1 #8 : WeasyPrint.write_pdf() + fusion pypdf (très bloquants)."""
+            writer_pdf = pypdf.PdfWriter()
+            for page_html in pages:
+                reader = pypdf.PdfReader(io.BytesIO(WHTML(string=page_html).write_pdf()))
+                for p in reader.pages:
+                    writer_pdf.add_page(p)
+            buf = io.BytesIO()
+            writer_pdf.write(buf)
+            return buf.getvalue()
+
+        pdf_bytes = await anyio.to_thread.run_sync(_merge_pdf)
         return Response(
-            content=buf.getvalue(),
+            content=pdf_bytes,
             media_type="application/pdf",
             headers={"Content-Disposition": 'inline; filename="dossier_inpi.pdf"'},
         )
     except ImportError:
         # pypdf absent : dégradation douce -> bilan seul en PDF
         logger.warning("pypdf indisponible -> export PDF partiel (bilan seul)")
-        return _doc_response(pages[0], "pdf", "bilan")
+        return await _render_doc_pdf(pages[0], "bilan")
+    except HTTPException:
+        raise
+    except Exception:
+        # P0 #3 : aucune stack trace / chemin exposé au client.
+        logger.exception("Échec de l'export PDF du dossier INPI")
+        raise HTTPException(status_code=500,
+                            detail="Erreur interne lors de l'export PDF.")
 
 
 # ---------------------------------------------------------------------------
