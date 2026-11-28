@@ -96,6 +96,18 @@ class TestClassification:
         assert [r["compte_pcg"] for r in results] == ["607", "431", "707"]
         assert all(r["libelle_compte"] for r in results)
 
+    # ------------------- AJOUTS (audit sécurité/qualité) -------------------
+    def test_fournisseur_marchandises_debit_607(self):
+        """Un paiement fournisseur 'MARCHANDISES' (flux sortant) n'est JAMAIS
+        un produit 707 : requalification en achat 607 (sinon CA surévalué)."""
+        r = self.clf.classify("VIREMENT FOURNISSEUR MARCHANDISES", -250.0)
+        assert r["compte_pcg"] == "607"
+
+    def test_vente_marchandises_credit_707(self):
+        """Une vente de marchandises (flux entrant) -> 707."""
+        r = self.clf.classify("VENTE MARCHANDISES CLIENT", 300.0)
+        assert r["compte_pcg"] == "707"
+
 
 # ===================================================================
 # 2. MOTEUR COMPTABLE DÉTERMINISTE
@@ -178,6 +190,55 @@ class TestAccountingEngine:
         assert bal["total_debit_solde"] == bal["total_credit_solde"]
         comptes = {r["compte"] for r in bal["rows"]}
         assert {"607", "44566", "512", "706", "44571"} <= comptes
+
+    # ------------------- AJOUTS (audit sécurité/qualité) -------------------
+    def test_import_debit_credit_simultanes(self):
+        """Ligne bancaire avec débit ET crédit : flux net au sens majoritaire,
+        et transaction soldée D=C ignorée mais comptabilisée (nb_soulees)."""
+        eng = AccountingEngine()
+        # Cas 1 : débit 50 / crédit 30 -> écriture nette 20.00 au débit
+        entries = eng.import_transactions([
+            {"id": 1, "date": "2025-03-01", "libelle": "REMBOURSEMENT PARTIEL",
+             "compte_pcg": "607", "debit": 50.0, "credit": 30.0},
+        ], tva_included=False)
+        assert len(entries) == 1
+        e = entries[0]
+        assert e.is_balanced()
+        lines = {(l.compte, l.sens): l.montant for l in e.lines}
+        assert lines[("607", "D")] == Decimal("20.00")
+        assert lines[("512", "C")] == Decimal("20.00")
+
+        # Cas 2 : débit 100 / crédit 100 -> aucune écriture, compteur nb_soulees
+        eng2 = AccountingEngine()
+        entries2 = eng2.import_transactions([
+            {"id": 2, "date": "2025-03-02", "libelle": "OPERATION SOLEE",
+             "compte_pcg": "607", "debit": 100.0, "credit": 100.0},
+        ], tva_included=False)
+        assert entries2 == []
+        assert eng2.import_stats["nb_soulees"] == 1
+
+    def test_compte_invalide_ignore_sans_exception(self):
+        """Un compte PCG pollué ne doit plus déclencher d'exception (HTTP 500) :
+        la transaction est ignorée et comptabilisée dans import_stats."""
+        eng = AccountingEngine()
+        entries = eng.import_transactions([
+            {"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON",
+             "compte_pcg": "Compte 44566", "debit": 120.0, "credit": 0.0},
+        ])
+        assert entries == []
+        assert eng.import_stats["nb_comptes_invalides"] == 1
+        assert eng.import_stats["nb_lues"] == 1
+
+    def test_achat_tva10_deductible_44566(self):
+        """Règle AICOUNTING : TVA déductible 10% -> compte 44566 (pas 44567)."""
+        eng = AccountingEngine()
+        e = eng.record_purchase("607", Decimal("200.00"), "10.0")
+        lines = {(l.compte, l.sens): l.montant for l in e.lines}
+        assert lines[("44566", "D")] == Decimal("20.00")
+        assert ("44567", "D") not in lines
+        assert eng.tva_account_for_rate("10.0", deductible=True) == "44566"
+        assert eng.tva_account_for_rate("5.5", deductible=True) == "44566"
+        assert eng.tva_account_for_rate("2.1", deductible=True) == "44566"
 
 
 # ===================================================================

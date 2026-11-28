@@ -48,14 +48,14 @@ def q2(value) -> Decimal:
 # Tables de TVA (PCG)
 # ---------------------------------------------------------------------------
 # TVA DÉDUCTIBLE sur achats (débitée)
+# Règle AICOUNTING : 44566 pour toute TVA déductible courante
+# (44567 réservé au crédit de TVA à reporter). À faire valider par l'expert-comptable.
 TVA_DEDUCTIBLE_ACCOUNTS: dict[str, str] = {
-    "20.0": "44566",   # taux normal
-    "10.0": "44567",   # taux intermédiaire
-    "5.5": "44567",    # taux réduit (regroupé avec 10 % en pratique : 44567)
-    "2.1": "44568",    # taux particulier
+    "20.0": "44566",
+    "10.0": "44566",
+    "5.5": "44566",
+    "2.1": "44566",
 }
-# Conformément à l'énoncé, le compte principal de TVA déductible "autres
-# biens et services" est 44566 ; les variantes détaillées restent disponibles.
 TVA_DEDUCTIBLE_DEFAULT = "44566"
 
 # TVA COLLECTÉE sur ventes (créditée)
@@ -199,6 +199,9 @@ class AccountingEngine:
     def __init__(self) -> None:
         self.entries: list[JournalEntry] = []
         self._counter = 0
+        # Compteurs d'import (observabilité / diagnostic des rejets silencieux)
+        self.import_stats = {"nb_lues": 0, "nb_ecritures": 0, "nb_ambigues": 0,
+                             "nb_soulees": 0, "nb_comptes_invalides": 0}
         logger.info("AccountingEngine initialisé (moteur déterministe, sans LLM)")
 
     # ------------------------------------------------------------------
@@ -360,12 +363,32 @@ class AccountingEngine:
         """
         entries: list[JournalEntry] = []
         for tx in transactions:
-            compte = validate_account(str(tx.get("compte_pcg") or "").strip() or "607")
+            self.import_stats["nb_lues"] += 1
+            try:
+                compte = validate_account(str(tx.get("compte_pcg") or "").strip() or "607")
+            except InvalidAccountError:
+                logger.warning("Compte PCG invalide (%r) — transaction #%s ignorée",
+                               tx.get("compte_pcg"), tx.get("id"))
+                self.import_stats["nb_comptes_invalides"] += 1
+                continue
             debit = q2(tx.get("debit", 0) or 0)
             credit = q2(tx.get("credit", 0) or 0)
             libelle = str(tx.get("libelle", ""))[:250] or "Transaction bancaire"
             d_date = str(tx.get("date", ""))
             classe = compte[0]
+
+            if debit > ZERO and credit > ZERO:
+                # Cas ambigu : on retient le flux net, sens majoritaire
+                if debit != credit:
+                    self.import_stats["nb_ambigues"] += 1
+                    if debit > credit:
+                        debit, credit = q2(debit - credit), ZERO
+                    else:
+                        debit, credit = ZERO, q2(credit - debit)
+                else:
+                    logger.warning("Transaction soldée D=C ignorée (id=%s)", tx.get("id"))
+                    self.import_stats["nb_soulees"] += 1
+                    continue
 
             if debit > ZERO and credit == ZERO:
                 # Dépense
@@ -402,12 +425,14 @@ class AccountingEngine:
                         Line(compte=compte, libelle=libelle, montant=credit, sens="C"),
                     ]
             else:
-                logger.warning("Transaction ignorée (débit/crédit invalides) : %s", tx)
+                logger.warning("Transaction ignorée (débit/crédit invalides) : id=%s", tx.get("id"))
                 continue
 
             entries.append(self.add_lines(lines, date=d_date, libelle=libelle,
                                           piece=str(tx.get("piece", "")) or f"CSV-{tx.get('id', self._counter)}"))
-        logger.info("%d écriture(s) générée(s) depuis les transactions bancaires", len(entries))
+            self.import_stats["nb_ecritures"] += 1
+        logger.info("%d écriture(s) générée(s) depuis les transactions bancaires | stats=%s",
+                    len(entries), self.import_stats)
         return entries
 
     # ------------------------------------------------------------------

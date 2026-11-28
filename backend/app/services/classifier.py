@@ -14,6 +14,7 @@ Variables d'environnement :
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -65,7 +66,7 @@ KEYWORD_RULES: list[tuple[str, str, float]] = [
     #                                    AICOUNTING), et "RECU" force 707 ;
     #   - flux sortant (montant < 0)  -> le libellé est ambigu (ex. "CLIENT"
     #                                    sur une facture fournisseur) -> 607.
-    (r"MARCHANDISES?\b", "707", 0.92),
+    (r"MARCHANDISES?\b", "_PRODUIT", 0.92),
     (r"CLIENT|FACTURE|\bVENTE\b|ENCAISSEMENT|RÈGLEMENT.{0,15}CLIENT|REGLEMENT.{0,15}CLIENT", "_PRODUIT", 0.90),
     (r"AGIOS|INTÉRÊTS DÉBITEURS|INTERETS DEBITEURS", "661", 0.93),
     (r"COMMISSION BANQUE|TENUE DE COMPTE|FRAIS BANCAIRE", "627", 0.93),
@@ -76,6 +77,16 @@ _KEYWORD_COMPILED: list[tuple[re.Pattern, str, float]] = [
     (re.compile(pattern, re.IGNORECASE), compte, conf)
     for pattern, compte, conf in KEYWORD_RULES
 ]
+
+
+def _hash_label(label: str) -> str:
+    """Empreinte anonymisée (8 premiers caractères SHA-256) d'un libellé bancaire.
+
+    RGPD / secret des affaires : les journaux ne doivent jamais contenir les
+    libellés bancaires en clair (noms de clients, fournisseurs, montants).
+    L'empreinte permet néanmoins de corréler les lignes de log entre elles.
+    """
+    return hashlib.sha256(str(label or "").encode()).hexdigest()[:8]
 
 
 def _signed_amount(transaction: dict) -> Optional[float]:
@@ -136,21 +147,23 @@ def classify_by_rules(libelle: str, montant: Optional[float] = None) -> dict:
         m = pattern.search(text)
         if m:
             if compte == "_PRODUIT":
-                # Une recette explicite (« RECU ») prime sur le signe du
-                # montant : un libellé « VIREMENT RECU CLIENT … FACTURE » est
-                # une recette client (prestation de services, compte 706),
-                # même si la fixture / saisie présente le montant en débit.
-                # Règle PCG par ailleurs : un flux sortant (décaissement)
-                # sans mention de recette n'est jamais un produit ->
-                # requalification en charge (achat 607).
+                # Résolution du pseudo-compte "_PRODUIT" : le compte retenu
+                # dépend du SENS du flux et des indices du libellé.
+                #   - "RECU" explicite prime sur le signe (recette client
+                #     encaissée -> prestation de services 706) ;
+                #   - un décaissement (montant < 0) n'est JAMAIS un produit
+                #     -> requalification en achat 607 ;
+                #   - sinon, produit : 707 si marchandises, 706 si prestation.
                 if re.search(r"\bRECU\b", text):
-                    compte = "706"  # recette client explicite, prime sur le signe
+                    compte = "706"  # recette client encaissée = prestation de services
                 elif montant is not None and float(montant) < 0:
-                    compte = "607"  # décaissement => jamais un produit
+                    compte = "607"  # décaissement (fournisseur) => jamais un produit
                 elif re.search(r"MARCHANDISES?\b", text):
                     compte = "707"  # vente de marchandises
+                elif re.search(r"PRESTATION|HONORAIRE|ABONNEMENT", text):
+                    compte = "706"  # prestation de services
                 else:
-                    compte = "707"  # par défaut : vente (VIREMENT CLIENT FACTURE sans RECU)
+                    compte = "707"  # par défaut : vente client (VIREMENT CLIENT FACTURE)
             return _build(compte, m.group(0))
     return {
         "compte_pcg": "", "libelle_compte": "", "confidence": 0.0,
@@ -233,11 +246,12 @@ class TransactionClassifier:
                         min_confidence=self.confidence_threshold,
                     )
                 except Exception as exc:
-                    logger.exception("Erreur inattendue du LLM pour '%s'", clean_key[:60])
+                    logger.exception("Erreur inattendue du LLM pour hash=%s",
+                                     _hash_label(clean_key))
                     llm_res = {"compte_pcg": "", "confidence": 0.0,
                                "explication": f"Erreur technique : {exc}",
                                "modele_utilise": "aucun"}
-                logger.debug("Classification LLM de '%s' en %.2fs", clean_key[:60],
+                logger.debug("Classification LLM (hash=%s) en %.2fs", _hash_label(clean_key),
                              time.perf_counter() - t0)
                 result = dict(llm_res)
                 # 3) Repli règles si le LLM n'a rien trouvé
@@ -262,8 +276,8 @@ class TransactionClassifier:
             "needs_review": needs_review,
         }
         logger.info(
-            "classify('%s') -> %s (conf=%.2f) [%s]",
-            clean_key[:50], compte or "???", confidence, enriched["statut"],
+            "classify(hash=%s) -> %s (conf=%.2f) [%s]",
+            _hash_label(clean_key), compte or "???", confidence, enriched["statut"],
         )
         return enriched
 
@@ -282,7 +296,7 @@ class TransactionClassifier:
 
         cached = self._cache.get(clean_key)
         if cached is not None:
-            logger.debug("Cache hit pour '%s'", libelle[:60])
+            logger.debug("Cache hit pour hash=%s", _hash_label(clean_key))
             result = dict(cached)
         else:
             t0 = time.perf_counter()
@@ -302,7 +316,7 @@ class TransactionClassifier:
                         min_confidence=self.confidence_threshold,
                     )
                 except Exception as exc:  # double sécurité : le client ne lève normalement jamais
-                    logger.exception("Erreur inattendue du LLM pour '%s'", libelle[:60])
+                    logger.exception("Erreur inattendue du LLM pour hash=%s", _hash_label(clean_key))
                     result = {
                         "compte_pcg": "",
                         "libelle_compte": "",
@@ -315,7 +329,8 @@ class TransactionClassifier:
                     rule_res = classify_by_rules(clean_key, _signed_amount(transaction))
                     if rule_res["compte_pcg"]:
                         result = rule_res
-            logger.debug("Classification de '%s' en %.2fs", libelle[:60], time.perf_counter() - t0)
+            logger.debug("Classification (hash=%s) en %.2fs", _hash_label(clean_key),
+                         time.perf_counter() - t0)
             self._cache[clean_key] = dict(result)
 
         confidence = float(result.get("confidence", 0.0))
@@ -337,8 +352,8 @@ class TransactionClassifier:
             "statut": statut,
         }
         logger.info(
-            "Transaction #%s '%s' -> %s (conf=%.2f) [%s]",
-            transaction.get("id", "?"), libelle[:50], compte or "???", confidence, statut,
+            "Transaction #%s (hash=%s) -> %s (conf=%.2f) [%s]",
+            transaction.get("id", "?"), _hash_label(clean_key), compte or "???", confidence, statut,
         )
         return enriched
 
