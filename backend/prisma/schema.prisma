@@ -1,0 +1,152 @@
+// =============================================================================
+// AICOUNTING - Schéma Prisma (Phase 2 Backend)
+// Base SQLite locale : file:./dev.db
+// Modèle de données : Company -> FiscalYear -> Transaction -> JournalEntry
+// Plus le Plan Comptable Général (Account) paramétrable par société.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-py"
+  interface = "asyncio"
+  recursive_type_depth = 5
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL") // ex: "file:./dev.db" (défini dans backend/.env)
+}
+
+// -----------------------------------------------------------------------------
+// Société (entité juridique comptable)
+// -----------------------------------------------------------------------------
+model Company {
+  id        String   @id @default(uuid())
+  name      String // Raison sociale
+  siren     String?  @unique // Identifiant SIREN (9 chiffres)
+  vatNumber String? // Numéro de TVA intracommunautaire FR..
+  address   String?
+  email     String?
+  currency  String   @default("EUR")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  fiscalYears FiscalYear[]
+  accounts    Account[]
+
+  @@map("companies")
+}
+
+// -----------------------------------------------------------------------------
+// Exercice fiscal (période comptable rattachée à une société)
+// Company 1 - N FiscalYear
+// -----------------------------------------------------------------------------
+model FiscalYear {
+  id        String   @id @default(uuid())
+  startDate DateTime // Date d'ouverture (ex: 2026-01-01)
+  endDate   DateTime // Date de clôture (ex: 2026-12-31)
+  isClosed  Boolean  @default(false) // Clôture d'exercice validée
+  label     String? // ex: "Exercice 2026"
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  transactions Transaction[]
+
+  // Un seul exercice par période et par société
+  @@unique([companyId, startDate, endDate])
+  @@index([companyId])
+  @@map("fiscal_years")
+}
+
+// -----------------------------------------------------------------------------
+// Transaction bancaire importée (ligne de CSV / relevé), classifiée PCG
+// FiscalYear 1 - N Transaction
+// -----------------------------------------------------------------------------
+model Transaction {
+  id          String    @id @default(uuid())
+  date        DateTime // Date de l'opération bancaire
+  description String // Libellé brut de la banque
+  amount      String // Montant stocké en string Decimal (jamais float !)
+  currency    String    @default("EUR")
+  category    String? // Catégorie PCG attribuée (classe 1-7 ou compte complet)
+  tvaRate     String? // Taux de TVA appliqué ("0.20", "0.10", "0.055", "0.021", null)
+  pieceRef    String? // Référence de pièce justificative
+  isValidated Boolean   @default(false) // Validation manuelle par l'utilisateur
+  validatedAt DateTime? // Horodatage de la validation manuelle
+  raw         String? // Ligne CSV brute (JSON) pour traçabilité / audit
+
+  fiscalYearId String
+  fiscalYear   FiscalYear @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  journalEntries JournalEntry[]
+
+  @@index([fiscalYearId])
+  @@index([date])
+  @@index([isValidated])
+  @@map("transactions")
+}
+
+// -----------------------------------------------------------------------------
+// Écriture comptable en partie double (une ligne débit OU crédit)
+// Transaction 1 - N JournalEntry
+// Σ(Débits) == Σ(Crédits) par groupe d'écritures rattachées à une transaction
+// (vérification applicative stricte via AccountingEngine).
+// -----------------------------------------------------------------------------
+model JournalEntry {
+  id           String   @id @default(uuid())
+  entryNumber  Int // Numéro d'écriture séquentiel dans le journal (EcritureNum FEC)
+  journalCode  String   @default("BQ") // AC = achats, VT = ventes, BQ = banque, OD = op. diverses
+  date         DateTime // Date de l'écriture (EcritureDate FEC)
+  account      String // Compte PCG débité/crédité (CompteNum FEC)
+  accountLabel String? // Libellé du compte (CompteLib FEC)
+  label        String // Libellé de l'écriture (EcritureLib FEC)
+  debit        String   @default("0.00") // Montant débit (string Decimal)
+  credit       String   @default("0.00") // Montant crédit (string Decimal)
+  pieceRef     String? // Référence pièce (PieceRef FEC)
+  pieceDate    DateTime? // Date pièce (PieceDate FEC)
+  isCleared    Boolean  @default(false) // Lettrée ?
+  clearedAt    DateTime? // Date de lettrage (DateLet FEC)
+
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([transactionId])
+  @@index([account])
+  @@index([journalCode, entryNumber])
+  @@map("journal_entries")
+}
+
+// -----------------------------------------------------------------------------
+// Plan comptable (comptes PCG activés pour la société)
+// Company 1 - N Account
+// -----------------------------------------------------------------------------
+model Account {
+  id      String @id @default(uuid())
+  number  String // N° de compte PCG (ex: "44566", "606400")
+  name    String // Libellé PCG (ex: "TVA due à 20,00 %")
+  class   Int // Classe PCG (1 à 8)
+  type    String @default("CLASSE") // BANQUE | CHARGE | PRODUIT | TVA | TIERS | CAPITAUX
+  isGroup Boolean @default(false) // Compte collectif (ex: 401) vs divisionnaire (401100)
+
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, number])
+  @@index([companyId, class])
+  @@map("accounts")
+}
