@@ -427,6 +427,24 @@ class TestAPI:
         assert res["compte_pcg"] == "607"
         assert res["statut"] in ("auto_validated", "needs_review")
 
+    def test_classify_progress_idle(self, client):
+        """GET /api/v1/classify/progress au repos -> running False, percent 0.
+
+        L'état étant un module global persistant (app locale mono-utilisateur),
+        on le remet à zéro pour simuler l'état « jamais de classification » :
+        le endpoint doit alors répondre running=False et percent=0.
+        """
+        from app.main import _CLASSIFY_PROGRESS
+        _CLASSIFY_PROGRESS.update({"total": 0, "done": 0, "running": False})
+        r = client.get("/api/v1/classify/progress")
+        assert r.status_code == 200
+        body = r.json()
+        assert set(body.keys()) == {"running", "total", "done", "percent"}
+        assert body["running"] is False
+        assert body["percent"] == 0
+        assert isinstance(body["total"], int)
+        assert isinstance(body["done"], int)
+
     def test_validate_then_balance_then_fec(self, client):
         engine = get_engine()
         engine.reset()

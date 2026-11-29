@@ -417,6 +417,16 @@ class CompanyInfo(BaseModel):
 _last_classified: list[dict] = []
 _company_info: dict = {}
 
+# ---------------------------------------------------------------------------
+# Progression de la classification (polling frontend GET /api/v1/classify/progress)
+# ---------------------------------------------------------------------------
+# NOTE d'architecture : AICOUNTING est une application LOCALE MONO-UTILISATEUR
+# (Ollama sur la machine, aucune authentification multi-comptes en production).
+# Un état module global est donc acceptable ici : il n'existe jamais plus d'une
+# classification concurrente. En cas de déploiement multi-utilisateurs, il
+# faudrait keyed cet état par session/job id (ex. dict[run_id, ...]).
+_CLASSIFY_PROGRESS: dict = {"total": 0, "done": 0, "running": False}
+
 
 # ---------------------------------------------------------------------------
 # Routes méta
@@ -521,18 +531,38 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
 @app.post("/api/v1/classify", tags=["classification"],
           summary="Classifie des transactions vers le PCG via le LLM local")
 async def classify(request: ClassifyRequest) -> JSONResponse:
+    """Classifie les transactions et expose la progression via _CLASSIFY_PROGRESS.
+
+    Le frontend poll GET /api/v1/classify/progress pendant l'exécution (qui peut
+    durer plusieurs minutes avec le LLM local) pour afficher une barre de
+    progression RÉELLE en pourcentage.
+    """
     global _last_classified
     classifier = get_classifier()
+
+    txs = [t.model_dump() for t in request.transactions]
+    # Initialisation de l'état de progression (mono-utilisateur : global OK,
+    # voir commentaire sur _CLASSIFY_PROGRESS).
+    _CLASSIFY_PROGRESS["total"] = len(txs)
+    _CLASSIFY_PROGRESS["done"] = 0
+    _CLASSIFY_PROGRESS["running"] = True
+
+    def _on_progress(done: int, total: int) -> None:
+        _CLASSIFY_PROGRESS["done"] = done
+        _CLASSIFY_PROGRESS["total"] = total
+
     try:
         # P1 #8 : classification bloquante (LLM/Ollama) hors de l'event loop.
         results = await anyio.to_thread.run_sync(
-            classifier.classify_transactions, [t.model_dump() for t in request.transactions]
+            classifier.classify_transactions, txs, _on_progress
         )
     except Exception:
         # P0 #3 : jamais exposer l'exception brute (chemins, hôtes, stack) au client.
         logger.exception("Échec de la classification")
         raise HTTPException(status_code=500,
                             detail="Erreur interne lors de la classification.")
+    finally:
+        _CLASSIFY_PROGRESS["running"] = False
 
     _last_classified = results
     # Persistance best-effort
@@ -548,6 +578,25 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
         "needs_review": sum(1 for r in results if r["statut"] == "needs_review"),
     }
     return JSONResponse({"status": "success", "summary": summary, "results": results})
+
+
+@app.get("/api/v1/classify/progress", tags=["classification"],
+         summary="Progression en cours de la classification PCG (%)")
+async def classify_progress() -> dict:
+    """Retourne l'état courant de la classification (polling frontend).
+
+    Mono-utilisateur local : lecture directe de l'état module _CLASSIFY_PROGRESS.
+    percent = 0 si total nul (évite toute division par zéro).
+    """
+    total = int(_CLASSIFY_PROGRESS.get("total", 0))
+    done = int(_CLASSIFY_PROGRESS.get("done", 0))
+    percent = int(round(done * 100 / total)) if total > 0 else 0
+    return {
+        "running": bool(_CLASSIFY_PROGRESS.get("running", False)),
+        "total": total,
+        "done": done,
+        "percent": max(0, min(100, percent)),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -112,6 +112,25 @@ export function classifyTransactions(transactions: RawTransaction[]): Promise<Cl
   });
 }
 
+/** État de progression renvoyé par GET /api/v1/classify/progress. */
+export interface ClassifyProgress {
+  running: boolean;
+  total: number;
+  done: number;
+  percent: number;
+}
+
+/**
+ * Progression RÉELLE de la classification en cours (polling frontend, toutes
+ * les ~800 ms entre l'appel POST /classify et sa réponse).
+ * Lève un ApiError si l'endpoint est indisponible (ex. 404 : backend ancien) —
+ * l'appelant doit alors replier sur une animation indéterminée.
+ */
+export function getClassifyProgress(): Promise<ClassifyProgress> {
+  // Timeout court : le polling ne doit jamais bloquer l'UI.
+  return request<ClassifyProgress>("/api/v1/classify/progress", { method: "GET" }, 5_000);
+}
+
 /** Validation manuelle -> génération des écritures en partie double en base. */
 export function validateTransactions(
   transactions: Array<{

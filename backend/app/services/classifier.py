@@ -19,7 +19,7 @@ import logging
 import os
 import re
 import time
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from app.llm_client import LLMClient
 
@@ -410,12 +410,25 @@ class TransactionClassifier:
     # ------------------------------------------------------------------
     # Lot de transactions
     # ------------------------------------------------------------------
-    def classify_transactions(self, transactions: Iterable[dict]) -> list[dict]:
+    def classify_transactions(
+        self,
+        transactions: Iterable[dict],
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+    ) -> list[dict]:
         """
         Classifie une liste de transactions normalisées.
         Retourne la liste complète avec statut de validation pour chacune.
         Ne lève pas d'exception par transaction : un échec LLM devient un
         "needs_review" avec confidence 0.0.
+
+        Paramètres :
+            progress_cb : callback optionnel ``progress_cb(done, total)`` appelé
+                après CHAQUE transaction traitée (règles déterministes OU LLM),
+                y compris en cas de succès depuis le cache. Permet à l'appelant
+                (endpoint /api/v1/classify) d'exposer une progression réelle en
+                pourcentage pendant les classifications longues. Les exceptions
+                levées par le callback sont ignorées (elles ne doivent jamais
+                interrompre la classification).
         """
         tx_list = list(transactions)
         if not tx_list:
@@ -424,7 +437,15 @@ class TransactionClassifier:
 
         logger.info("Début classification de %d transaction(s)…", len(tx_list))
         t0 = time.perf_counter()
-        results = [self.classify_one(tx) for tx in tx_list]
+        results: list[dict] = []
+        total = len(tx_list)
+        for done, tx in enumerate(tx_list, start=1):
+            results.append(self.classify_one(tx))
+            if progress_cb is not None:
+                try:
+                    progress_cb(done, total)
+                except Exception:
+                    logger.debug("progress_cb erreur (ignorée) à %d/%d", done, total)
 
         auto = sum(1 for r in results if r["statut"] == "auto_validated")
         review = len(results) - auto
