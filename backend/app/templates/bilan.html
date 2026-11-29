@@ -1,5 +1,6 @@
 {% extends "_base.html" %}
 {% block title %}Bilan{% endblock %}
+{% block brand_header %}{% include "_brand_header.html" %}{% endblock %}
 {% block doc_title %}BILAN — {{ fiscal_year.label if fiscal_year and fiscal_year.label else "Exercice" }}{% endblock %}
 {% block content %}
 <h2 class="section">ACTIF</h2>

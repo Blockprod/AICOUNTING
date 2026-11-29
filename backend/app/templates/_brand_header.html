@@ -1,0 +1,45 @@
+{# AICOUNTING — « page patron » : en-tête brandé de PAGE 1 (flux du document).
+
+   ⚠️ Ce bloc est INCLUS par les 4 templates INPI (bilan, compte_resultat,
+   pv_ag, confidentialite) via {% include "_brand_header.html" %} au début de
+   leur block `content`. Le block `brand_header` de _base.html reste vide
+   (rétrocompatibilité des tests existants sur la structure du gabarit).
+
+   - Logo : SI company.logo_data_uri non vide -> <img> hauteur 44px ;
+     SINON monogramme carré 44px fond #1e3a8a, initiales de company.name blanches centrées.
+   - Nom de la société EN GRAND sous le logo.
+   - Bloc coordonnées compact (gris 9pt) : forme juridique + capital, adresse,
+     ville, RCS, SIRET, N° TVA.
+   - CSS INLINE simple, compatible WeasyPrint ET Chromium/Playwright.
+   - L'en-tête/pied RÉPÉTÉS sur chaque page du PDF sont gérés par build_brand()
+     (headerTemplate/footerTemplate Chromium, @page margin boxes WeasyPrint).
+     LIMITATION CONNUE : si Chromium n'affiche pas l'image data-URI dans son
+     headerTemplate, dégradation acceptée = en-tête texte répété sur chaque
+     page + logo visible uniquement ici, en page 1. #}
+{% set _c = company if company else {} %}
+{% set _logo = _c.get('logo_data_uri', '') or '' %}
+{% set _name = _c.get('name') or 'Société' %}
+<div style="border-bottom:3px solid #1e3a8a; padding-bottom:6mm; margin-bottom:6mm;">
+  <div style="display:flex; align-items:center;">
+    <div style="flex-shrink:0; margin-right:12px;">
+      {% if _logo %}
+      <img src="{{ _logo }}" alt="Logo {{ _name }}" style="height:44px; width:auto; display:block; margin-bottom:6px;">
+      {% else %}
+      {# Monogramme stylisé (aucun logo fourni) : initiales blanches sur carré bleu #}
+      <div style="width:44px; height:44px; background:#1e3a8a; color:#ffffff; font-weight:700; font-size:16pt; text-align:center; line-height:44px;">{{ (_name | upper)[:2] }}</div>
+      {% endif %}
+    </div>
+    <div>
+      {# Nom de la société EN GRAND SOUS le logo / à sa droite #}
+      <div style="font-size:20pt; font-weight:700; color:#1e3a8a; line-height:1.15;">{{ _name }}</div>
+      {# Bloc coordonnées compact — gris ~9pt #}
+      <div style="font-size:9pt; color:#555555; line-height:1.45; margin-top:1mm;">
+        <span>{{ _c.get('legal_form') or '—' }} au capital de {{ _c.get('capital') or '—' }} €</span><br>
+        {% if _c.get('address') %}<span>{{ _c.get('address') }}</span>{% endif %}
+        {% if _c.get('city') %}<span>{% if _c.get('address') %} — {% endif %}{{ _c.get('city') }}</span>{% endif %}
+        {% if _c.get('address') or _c.get('city') %}<br>{% endif %}
+        <span>RCS {{ _c.get('city') or '' }} {{ _c.get('rcs') or '—' }} — SIRET {{ _c.get('siret') or '—' }} — N° TVA {{ _c.get('vat_number') or '—' }}</span>
+      </div>
+    </div>
+  </div>
+</div>

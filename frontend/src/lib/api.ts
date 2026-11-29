@@ -1,6 +1,8 @@
 import type {
   BalanceResponse,
   ClassifyResponse,
+  CompanyInfo,
+  CompanyResponse,
   RawTransaction,
   UploadCSVResponse,
   ValidateResponse,
@@ -248,3 +250,24 @@ export function downloadBlob(blob: Blob, filename: string): void {
 }
 
 export { API_URL };
+
+// ---------------------------------------------------------------------------
+// Branding « page patron » — informations société + logo
+// ---------------------------------------------------------------------------
+
+/** Récupère les infos société courantes (pré-remplissage du formulaire). */
+export function getCompany(): Promise<CompanyResponse> {
+  return request<CompanyResponse>("/api/v1/documents/company", { method: "GET" }, 15_000);
+}
+
+/**
+ * Enregistre les infos société (+ logo data URI ≤ 1 Mo).
+ * Le backend rejette un logo > 1 Mo en 422 — l'appelant doit afficher le detail.
+ */
+export function setCompany(info: CompanyInfo): Promise<{ status: string; company: CompanyInfo }> {
+  return request<{ status: string; company: CompanyInfo }>("/api/v1/documents/company", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(info),
+  });
+}
