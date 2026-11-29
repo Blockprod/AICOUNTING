@@ -43,6 +43,10 @@ COMPTE_LIBELLES: dict[str, str] = {
     "661": "Charges d'intérêts sur emprunts et dettes",
     "421": "Personnel - Rémunérations dues",
     "619": "Location de courtage - Autres frais divers de gestion",
+    "613": "Locations de constructions (loyer, bail)",
+    "635": "Autres impôts et taxes (CFE, taxes diverses)",
+    "651": "Redevances pour concessions, brevets, licences (SAAS, cloud)",
+    "108": "Compte de l'exploitant (apports en capital)",
     "512": "Banque",
 }
 
@@ -52,10 +56,45 @@ COMPTE_LIBELLES: dict[str, str] = {
 # Les motifs sont testés dans l'ordre : les plus spécifiques d'abord.
 # ---------------------------------------------------------------------------
 # Ordre = priorité : les motifs les plus spécifiques d'abord.
+# Les ajouts « confiance 0.95 » sont placés AVANT les règles génériques
+# équivalentes pour éviter tout chevauchement parasite :
+#   - frais bancaires / abonnements Revolut avant TENUE DE COMPTE (627) ;
+#   - SAAS / cloud avant l'ancien 651 implicite ;
+#   - CAGNOTTE / PRESTATION / REÇUS clients avant _PRODUIT ;
+#   - apports exploitant (classe 1) avant toute règle de charge ;
+#   - FNAC / DARTY / BOULANGER / matériel informatique (607 débit uniquement)
+#     avant la règle marchandise générale ;
+#   - honoraires élargis (INPI, greffe, avocat) après EXPERTISE COMPTABLE ;
+#   - télécom opérateurs avant LA POSTE/COLISSIMO (626) ;
+#   - SNCF/TGV/DÉPLACEMENT avant MOBILE (chevauchement RATP/FLUXMOBILE).
 KEYWORD_RULES: list[tuple[str, str, float]] = [
+    # --- Frais bancaires & services Revolut (avant AGIOS/TENUE DE COMPTE) ---
+    (r"REVOLUT|FRAIS D'?ABONNEMENT|FRAIS BANCAIRES?|COMMISSION BANCAIRE", "627", 0.95),
+    # --- Abonnements logiciels / SAAS / cloud (infrastructure numérique) ---
+    (r"OPENAI|GOOGLE CLOUD|RUNWAY|REPLICATE|\bSAAS\b|ABONNEMENT LOGICIEL|CLOUD", "651", 0.95),
+    # --- Recettes déterministes : cagnotte / prestation / virement reçu client ---
+    (r"CAGNOTTE|PRESTATION|VIREMENT RECU|VIREMENT REÇU|CLIENT RECU|CLIENT REÇU", "706", 0.95),
+    # --- Apports de l'exploitant / capital (entreprise individuelle) ---
+    (r"FONDS AJOUT[ÉE]S|APPORT EN CAPITAL|APPORT EXPLOITANT", "108", 0.95),
+    # --- Achats de matériel informatique grand public : 607 UNIQUEMENT au débit
+    #     (un remboursement/crédit de ces enseignes n'est pas un achat). ---
+    (r"\bFNAC\b|\bDARTY\b|\bBOULANGER\b|ACHAT MAT[ÉE]RIEL INFORMATIQUE", "_MATERIEL", 0.95),
+    # --- Honoraires & frais juridiques (après EXPERTISE COMPTABLE existant) ---
+    (r"INPI|GREFFE|TRIBUNAL|SELAS|AVOCAT|HONORAIRES|EXPERTISE COMPTABLE", "622", 0.95),
+    # --- Énergie (élargissement de la règle EDF/ENGIE existante) ---
+    (r"\bEDF\b|ENGIE|[ÉE]NERGIE|[ÉE]LECTRICIT[EÉ]", "6061", 0.95),
+    # --- Télécom opérateurs (avant LA POSTE/COLISSIMO -> 626) ---
+    (r"\bFREE\b|ORANGE|SFR\b|BOUYGUES|T[LÉ][É]COM", "626", 0.95),
+    # --- Déplacements (avant MOBILE/FLUXMOBILE de la règle 626) ---
+    (r"SNCF|TGV\b|BILLET TRAIN|D[EÉ]PLACEMENT", "625", 0.95),
+    # --- Assurances (ajout MAIF à la règle MACIF/MAAF/ALLIANZ/AXA) ---
+    (r"MACIF|MAIF|MAAF|GMF|ALLIANZ|AXA|ASSURANCE|MUTUELLE", "616", 0.95),
+    # --- Impôts & taxes locales ---
+    (r"IMPOTS|IMPÔTS|\bSIE\b|TAXE FONCI[EÈ]RE|\bCFE\b", "635", 0.95),
+    # --- URSSAF (inchangé, toujours en tête des charges sociales) ---
     (r"URSSAF|COTISATION.{0,20}SOCIALE|SÉCURITÉ SOCIALE|SECURITE SOCIALE|CPAM|RETRETE|AGIRC|ARRCO", "431", 0.95),
     (r"EXPERTISE COMPTABLE|COMPTABLE MAITRE|CABINET.{0,20}(COMPTABLE|DURAND)|COMMISSAIRE AUX COMPTES", "622", 0.95),
-    (r"MACIF|MAAF|GMF|ALLIANZ|AXA|ASSURANCE|MUTUELLE", "616", 0.95),
+    (r"LOYER|\bBAIL\b|LOCATION BUREAU", "613", 0.95),
     (r"SNCF|TGV\b|OUIGO|\bTER\b|TRANSILIEN|RATP|\bNAVIGO\b|BLABLACAR|BOLT\b|TAXI", "625", 0.93),
     (r"\bEDF\b|ENGIE|ELECTRICITE|ELECTRICITÉ|\bGAZ\b\b|EAU\b.*ABONNEMENT|FOURNITURE.{0,15}ENERGIE", "6061", 0.95),
     (r"\bFREE\b|MOBILE|ORANGE|SFR\b|BOUYGUES|TEL(?:É)?FIXE|ADSL|FIBRE|INTERNET|Frais postaux|LA POSTE|COLISSIMO|\bSOSH\b|\bRED\b", "626", 0.93),
@@ -146,6 +185,17 @@ def classify_by_rules(libelle: str, montant: Optional[float] = None) -> dict:
     for pattern, compte, conf in _KEYWORD_COMPILED:
         m = pattern.search(text)
         if m:
+            if compte == "_MATERIEL":
+                # FNAC / DARTY / BOULANGER / matériel informatique :
+                # 607 UNIQUEMENT si flux sortant (débit). Un crédit de ces
+                # enseignes est un remboursement -> pas un achat : repli sur
+                # la résolution produit/_PRODUIT puis poursuite des règles.
+                if montant is not None and float(montant) < 0:
+                    compte = "607"
+                elif montant is None:
+                    compte = "607"  # sens inconnu : hypothèse débit (achat)
+                else:
+                    continue  # crédit -> règle suivante (ex. remboursements)
             if compte == "_PRODUIT":
                 # Résolution du pseudo-compte "_PRODUIT" : le compte retenu
                 # dépend du SENS du flux et des indices du libellé.

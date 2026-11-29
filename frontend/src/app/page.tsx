@@ -8,6 +8,7 @@ import {
   Download,
   FileSpreadsheet,
   Loader2,
+  RefreshCw,
   Sparkles,
   Wallet,
 } from "lucide-react";
@@ -108,6 +109,8 @@ function Dashboard() {
   const [exporting, setExporting] = useState(false);
   const [balance, setBalance] = useState<BalanceResponse | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
+  /** true si la dernière auto-validation a échoué (affiche « Relancer la validation »). */
+  const [validationFailed, setValidationFailed] = useState(false);
 
   const step: 1 | 2 | 3 = rows.length > 0 ? (rows.every((r) => r.statut === "validated") ? 3 : 2) : raw.length > 0 ? 2 : 1;
 
@@ -124,62 +127,24 @@ function Dashboard() {
     };
   }, [rows]);
 
-  /* ---- Étape 1 : CSV parsé -> classification immédiate ---- */
-  const handleParsed = useCallback(
-    async (transactions: RawTransaction[], name: string) => {
-      setRaw(transactions);
-      void name; // filename affiché par la DropZone elle-même
-      setRows([]);
-      setBalance(null);
-      setClassifying(true);
-      try {
-        const res = await classifyTransactions(transactions);
-        setRows(res.results);
-        success({
-          title: "Classification terminée",
-          description: `${res.summary.auto_validated} auto · ${res.summary.needs_review} à revoir sur ${res.summary.total}`,
-        });
-      } catch (err) {
-        const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
-        error({ title: "Échec de la classification", description: msg });
-      } finally {
-        setClassifying(false);
-      }
-    },
-    [success, error]
-  );
-
-  /* ---- Édition inline du compte PCG ---- */
-  const handleEditAccount = useCallback((id: number, compte: string) => {
-    setRows((prev) =>
-      prev.map((t) =>
-        t.id === id
-          ? {
-              ...t,
-              compte_pcg: compte,
-              // Une correction manuelle passe en confiance 1.0 mais reste à valider
-              confidence: compte ? 1 : t.confidence,
-              statut: compte ? "auto_validated" : "needs_review",
-            }
-          : t
-      )
-    );
-  }, []);
-
-  /* ---- Validation (partie simple -> partie double côté backend) ---- */
-  const doValidate = useCallback(
-    async (ids: number[]) => {
-      const targets = rows.filter(
-        (t) => ids.includes(t.id) && t.statut !== "validated" && /^\d{3,6}$/.test(t.compte_pcg)
-      );
+  /* ---- Validation automatique (partie simple -> partie double côté backend) ----
+   * ZÉRO intervention manuelle : appelée dès la réponse de /api/v1/classify sur
+   * TOUTES les lignes disposant d'un compte PCG valide (3 à 6 chiffres).
+   * En cas d'échec : toast d'erreur + bouton « Relancer la validation ». */
+  const autoValidate = useCallback(
+    async (items: ClassifiedTransaction[]) => {
+      const targets = items.filter((t) => /^\d{3,6}$/.test(t.compte_pcg));
       if (targets.length === 0) {
+        setValidationFailed(true);
         error({
-          title: "Rien à valider",
-          description: "Sélectionnez des lignes avec un compte PCG valide (3 à 6 chiffres).",
+          title: "Auto-validation impossible",
+          description:
+            "Aucune ligne ne comporte de compte PCG valide (3 à 6 chiffres). Vérifiez la classification.",
         });
         return;
       }
       setValidating(true);
+      setValidationFailed(false);
       try {
         const res = await validateTransactions(
           targets.map((t) => ({
@@ -193,22 +158,67 @@ function Dashboard() {
         );
         const okIds = new Set(targets.map((t) => t.id));
         setRows((prev) => prev.map((t) => (okIds.has(t.id) ? { ...t, statut: "validated" } : t)));
-        success({
-          title: `${res.nb_validees} écriture(s) validée(s)`,
-          description:
-            res.nb_rejetees > 0
-              ? `${res.nb_rejetees} rejet(s) : ${res.erreurs.map((e) => `#${e.id} ${e.erreur}`).join(" | ")}`
-              : "Les écritures en partie double sont enregistrées.",
-        });
+        if (res.nb_rejetees > 0) {
+          setValidationFailed(true);
+          error({
+            title: "Auto-validation partielle",
+            description: `${res.nb_validees} validée(s), ${res.nb_rejetees} rejetée(s) : ${res.erreurs
+              .map((e) => `#${e.id} ${e.erreur}`)
+              .join(" | ")}`,
+          });
+        } else {
+          success({
+            title: `${res.nb_validees} écriture(s) auto-validée(s)`,
+            description: "Les écritures en partie double sont enregistrées — aucune action requise.",
+          });
+        }
       } catch (err) {
+        setValidationFailed(true);
         const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
-        error({ title: "Échec de la validation", description: msg });
+        error({
+          title: "Échec de l'auto-validation",
+          description: `${msg} — utilisez le bouton « Relancer la validation ».`,
+        });
       } finally {
         setValidating(false);
       }
     },
-    [rows, error, success]
+    [error, success]
   );
+
+  /* ---- Étape 1 : CSV parsé -> classification puis AUTO-VALIDATION totale ---- */
+  const handleParsed = useCallback(
+    async (transactions: RawTransaction[], name: string) => {
+      setRaw(transactions);
+      void name; // filename affiché par la DropZone elle-même
+      setRows([]);
+      setBalance(null);
+      setValidationFailed(false);
+      setClassifying(true);
+      try {
+        const res = await classifyTransactions(transactions);
+        setRows(res.results);
+        success({
+          title: "Classification terminée",
+          description: `${res.summary.auto_validated} haute confiance · ${res.summary.needs_review} confiance faible sur ${res.summary.total} (informationnel)`,
+        });
+        // ZÉRO clic : auto-validation immédiate de TOUTES les lignes.
+        setClassifying(false);
+        await autoValidate(res.results);
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
+        error({ title: "Échec de la classification", description: msg });
+      } finally {
+        setClassifying(false);
+      }
+    },
+    [success, error, autoValidate]
+  );
+
+  /* ---- Relance manuelle de l'auto-validation (seulement si échec précédent) ---- */
+  const relaunchValidation = useCallback(async () => {
+    await autoValidate(rows);
+  }, [rows, autoValidate]);
 
   /* ---- Balance générale (contrat complet backend) ---- */
   const loadBalance = useCallback(async () => {
@@ -319,32 +329,39 @@ function Dashboard() {
         </CardContent>
       </Card>
 
-      {/* Classification en cours */}
-      {classifying && (
+      {/* Classification / auto-validation en cours */}
+      {(classifying || validating) && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           className="flex items-center justify-center gap-3 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm"
         >
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          Classification LLM des libellés vers le PCG… (Ollama local — RTX&nbsp;5080)
+          {classifying
+            ? "Classification LLM des libellés vers le PCG… (Ollama local — RTX 5080)"
+            : "Auto-validation des imputations → écritures en partie double…"}
           <Badge variant="outline">{raw.length} ligne(s)</Badge>
         </motion.div>
       )}
 
-      {/* Étape 2 : Validation */}
+      {/* Étape 2 : Récapitulatif lecture seule (auto-validation sans aucun clic) */}
       {(rows.length > 0 || classifying) && (
         <section className="space-y-3">
           <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-            Étape 2 — Validation des imputations
+            Étape 2 — Imputations auto-validées
           </h2>
-          <ValidationTable
-            transactions={rows}
-            onEditAccount={handleEditAccount}
-            onValidateSelection={(ids) => doValidate(ids)}
-            onValidateAll={() => doValidate(rows.map((r) => r.id))}
-            busy={busy}
-          />
+          <ValidationTable transactions={rows} busy={busy} />
+          {validationFailed && rows.length > 0 && !busy && (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-red-500" />
+              <span className="text-muted-foreground">
+                L&apos;auto-validation n&apos;a pas abouti pour toutes les lignes.
+              </span>
+              <Button size="sm" onClick={relaunchValidation}>
+                <RefreshCw /> Relancer la validation
+              </Button>
+            </div>
+          )}
         </section>
       )}
 
