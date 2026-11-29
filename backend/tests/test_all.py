@@ -863,3 +863,131 @@ class TestCompanyBranding:
         assert "@top-center" in b["css_weasyprint"]
         assert "counter(page)" in b["css_weasyprint"]
         assert "Page" in b["footer_chromium"]
+
+
+# ===================================================================
+# 7. PERSISTANCE SQLite (SQL quoté, roundtrip, réhydratation moteur)
+# ===================================================================
+class TestPersistenceSQLite:
+    """Régression « near "Transaction": syntax error » (mot réservé SQLite) :
+    le fallback aiosqlite doit créer le schéma avec des identifiants QUOTÉS,
+    persister les écritures et réhydrater le moteur au démarrage."""
+
+    @staticmethod
+    def _fresh_db(tmp_path):
+        """Nouvelle DatabaseService pointée sur une base SQLite temporaire."""
+        from app.models.database import DatabaseService
+        svc = DatabaseService.__new__(DatabaseService)   # contourne le singleton
+        svc._initialized = True
+        url = f"file:{tmp_path / 'test.db'}"
+        svc.url = url
+        svc.path = tmp_path / "test.db"
+        svc.prisma = None
+        svc._aiosqlite = None
+        svc.mode = "uninitialized"
+        return svc
+
+    def test_db_init_sql_quote(self, tmp_path):
+        """init_db() sur base temporaire ne lève AUCUNE exception et crée
+        toutes les tables attendues — dont "Transaction" (mot réservé)."""
+        import asyncio
+        from app.models.database import SQL_SCHEMA
+
+        async def _run():
+            svc = self._fresh_db(tmp_path)
+            await svc.connect()          # ancien bug : OperationalError ici
+            try:
+                rows = await svc.fetch_all(
+                    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+                tables = {r["name"] for r in rows}
+                health = await svc.health()
+            finally:
+                await svc.disconnect()
+            return tables, health
+
+        assert "Transaction" not in SQL_SCHEMA.replace('"Transaction"', "")
+        tables, health = asyncio.run(_run())
+        assert {"Company", "FiscalYear", "Transaction", "JournalEntry",
+                "EntryLine", "Account"} <= tables, f"tables manquantes : {tables}"
+        assert health["connected"] is True
+        assert health["mode"] in ("aiosqlite", "prisma")
+
+    def test_persistence_roundtrip(self, tmp_path):
+        """save_transactions + save_journal_entries puis load_entries() ->
+        même nombre d'écritures et totaux Decimal identiques (canonicalisés)."""
+        import asyncio
+        from decimal import Decimal
+        from app.services.accounting_engine import AccountingEngine
+
+        engine = AccountingEngine()
+        engine.import_transactions([
+            {"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON",
+             "debit": 120.0, "credit": 0.0, "compte_pcg": "607"},
+            {"id": 2, "date": "2025-03-10", "libelle": "VIR CLIENT",
+             "debit": 0.0, "credit": 1500.0, "compte_pcg": "707"},
+        ])
+
+        async def _run():
+            svc = self._fresh_db(tmp_path)
+            await svc.connect()
+            try:
+                company = await svc.upsert_company({"name": "TEST CO"})
+                n_tx = await svc.save_transactions(company["id"], [
+                    {"date": "2025-03-01", "libelle": "CB AMAZON", "debit": 120.0,
+                     "credit": 0.0, "montant": -120.0, "compte_pcg": "607"},
+                ])
+                assert n_tx == 1
+                assert len(await svc.list_transactions(company["id"])) == 1
+                await svc.save_journal_entries(engine.entries, company["id"])
+                return await svc.load_entries()
+            finally:
+                await svc.disconnect()
+
+        rows = asyncio.run(_run())
+        assert len(rows) == len(engine.entries)
+        # Montants renvoyés en chaînes Decimal canoniques (jamais de float brut)
+        for r in rows:
+            assert isinstance(r["total_debit"], str) and "." in r["total_debit"]
+            assert all(isinstance(l["montant"], str) for l in r["lines"])
+        td = sum((Decimal(r["total_debit"]) for r in rows), Decimal("0.00"))
+        tc = sum((Decimal(r["total_credit"]) for r in rows), Decimal("0.00"))
+        assert td == sum(e.total_debit for e in engine.entries)
+        assert tc == sum(e.total_credit for e in engine.entries)
+        assert td == tc  # partie double conservée après roundtrip
+
+    def test_engine_hydrate(self):
+        """engine neuf + hydrate(rows fixture) -> écritures présentes et balance
+        équilibrée ; une écriture déséquilibrée est ignorée SANS exception."""
+        from app.services.accounting_engine import AccountingEngine
+
+        rows = [
+            {"numero": 1, "date": "2025-03-01", "piece": "CSV-1", "libelle": "CB AMAZON",
+             "total_debit": "120.00", "total_credit": "120.00",
+             "lines": [
+                 {"compte": "607", "libelle": "CB AMAZON", "sens": "D", "montant": "100.00"},
+                 {"compte": "44566", "libelle": "TVA déductible 20.0%", "sens": "D", "montant": "20.00"},
+                 {"compte": "512", "libelle": "CB AMAZON", "sens": "C", "montant": "120.00"},
+             ]},
+            # Écriture déséquilibrée (ΣD=50 != ΣC=49.99) -> doit être ignorée
+            {"numero": 2, "date": "2025-03-02", "piece": "CSV-2", "libelle": "Cassée",
+             "total_debit": "50.00", "total_credit": "49.99",
+             "lines": [
+                 {"compte": "606", "libelle": "Cassée", "sens": "D", "montant": "50.00"},
+                 {"compte": "512", "libelle": "Cassée", "sens": "C", "montant": "49.99"},
+             ]},
+        ]
+        engine = AccountingEngine()
+        n = engine.hydrate(rows)
+        assert n == 1, "l'écriture déséquilibrée doit être ignorée sans exception"
+        assert len(engine.entries) == 1
+        e = engine.entries[0]
+        assert e.total_debit == Decimal("120.00") == e.total_credit
+        assert e.is_balanced()
+        assert all(isinstance(l.montant, Decimal) for l in e.lines)
+        # Balance Générale cohérente après réhydratation
+        bal = engine.generate_balance()
+        assert bal["balanced"] is True
+        assert Decimal(bal["total_debit"]) == Decimal("120.00")
+        # Le compteur suit le max des numeros -> pas de collision ensuite
+        new = engine.create_double_entry("607", "512", Decimal("10.00"), date="2025-03-03")
+        assert new.numero > 1

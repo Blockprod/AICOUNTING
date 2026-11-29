@@ -171,7 +171,7 @@ async def auth_middleware(request: Request, call_next):
 
 
 # ---------------------------------------------------------------------------
-# Cycle de vie : base Prisma/SQLite au startup
+# Cycle de vie : base Prisma/SQLite au startup + réhydratation du moteur
 # ---------------------------------------------------------------------------
 @app.on_event("startup")
 async def _startup() -> None:
@@ -179,6 +179,16 @@ async def _startup() -> None:
         await init_db()
     except Exception as exc:  # jamais bloquant au démarrage
         logger.error("Initialisation base de données échouée : %s", exc)
+        return
+    # Réhydratation du moteur comptable depuis la base (conservation légale
+    # des écritures, art. L.123-22 C. com.) — jamais bloquante non plus.
+    try:
+        rows = await get_db().load_entries()
+        if rows:
+            n = get_engine().hydrate(rows)
+            logger.info("Engine réhydraté : %d écriture(s) depuis la base", n)
+    except Exception as exc:
+        logger.error("Réhydratation du moteur échouée : %s — mode mémoire uniquement", exc)
 
 
 @app.on_event("shutdown")
@@ -441,6 +451,17 @@ class CompanyInfo(BaseModel):
 _last_classified: list[dict] = []
 _company_info: dict = {}
 
+
+def _persistence_status() -> str:
+    """Statut de persistance courant : "persisted" si la base SQLite est
+    connectée (les écritures survivent au redémarrage), sinon "memory_only"
+    (session volatile — mode dégradé). Champ additif des réponses API."""
+    try:
+        db = get_db()
+        return "persisted" if db.mode in ("aiosqlite", "prisma") else "memory_only"
+    except Exception:
+        return "memory_only"
+
 # ---------------------------------------------------------------------------
 # Progression de la classification (polling frontend GET /api/v1/classify/progress)
 # ---------------------------------------------------------------------------
@@ -589,19 +610,24 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
         _CLASSIFY_PROGRESS["running"] = False
 
     _last_classified = results
-    # Persistance best-effort
+    # Persistance best-effort — statut exposé dans la réponse API :
+    #   "persisted"     : transactions écrites en base (survivent au redémarrage)
+    #   "memory_only"   : échec de persistance, session volatile (mode mémoire)
     try:
         company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
         await get_db().save_transactions(company["id"], results)
+        persistence = "persisted"
     except Exception as exc:
         logger.warning("Persistance classification ignorée : %s", exc)
+        persistence = "memory_only"
 
     summary = {
         "total": len(results),
         "auto_validated": sum(1 for r in results if r["statut"] == "auto_validated"),
         "needs_review": sum(1 for r in results if r["statut"] == "needs_review"),
     }
-    return JSONResponse({"status": "success", "summary": summary, "results": results})
+    return JSONResponse({"status": "success", "summary": summary,
+                         "results": results, "persistence": persistence})
 
 
 @app.get("/api/v1/classify/progress", tags=["classification"],
@@ -654,6 +680,7 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
                 "rejected": len(request.transactions),
                 "journal_balanced": True,
                 "total_entries_in_journal": len(engine.entries),
+                "persistence": _persistence_status(),
                 "warning": (
                     "Aucune source exploitable : fournir 'source' ou des items "
                     "complets (date, libelle, debit, credit), ou appeler /classify d'abord."
@@ -690,6 +717,18 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
         raise HTTPException(status_code=500,
                             detail="Erreur interne lors de la génération des écritures.")
 
+    # Persistance best-effort du JOURNAL (écritures + lignes) : sans elle les
+    # écritures vivent uniquement en mémoire et sont perdues au redémarrage
+    # (conservation légale 10 ans, art. L.123-22 C. com.). Le statut exact est
+    # exposé dans la réponse via "persistence".
+    persistence = "memory_only"
+    try:
+        company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
+        await get_db().save_journal_entries(engine.entries, company["id"])
+        persistence = "persisted"
+    except Exception as exc:
+        logger.warning("Persistance journal ignorée : %s", exc)
+
     return JSONResponse({
         "status": "success",
         "entries_created": len(entries),
@@ -697,6 +736,7 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
         "rejected": rejected,
         "journal_balanced": all(e.is_balanced() for e in entries),
         "total_entries_in_journal": len(engine.entries),
+        "persistence": persistence,
     })
 
 

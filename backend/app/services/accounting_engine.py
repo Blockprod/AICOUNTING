@@ -555,3 +555,64 @@ class AccountingEngine:
         """Vide toutes les écritures (tests / nouvelle année)."""
         self.entries.clear()
         self._counter = 0
+
+    # ------------------------------------------------------------------
+    # Réhydratation depuis la base de données (startup)
+    # ------------------------------------------------------------------
+    def hydrate(self, rows: list[dict]) -> int:
+        """Reconstruit le journal depuis des lignes issues de la base.
+
+        `rows` : liste produite par DatabaseService.load_entries() — dicts
+        {numero?, date, piece, libelle, lines:[{compte,libelle,sens,montant}]}.
+        Les montants (chaînes ou nombres) sont convertis via Decimal(str(...))
+        puis arrondis ROUND_HALF_UP au centime (q2) — jamais de float.
+
+        Contrôle partie double : une écriture dont ΣDébits != ΣCrédits est
+        IGNOREE (logger.warning), jamais insérée. Le compteur interne suit le
+        max des numeros réhydratés pour garantir l'unicité des nouvelles
+        écritures.
+
+        Retourne le nombre d'écritures effectivement réhydratées.
+        """
+        count = 0
+        max_numero = self._counter
+        for row in rows:
+            raw_lines = row.get("lines") or []
+            try:
+                lines = [
+                    Line(
+                        compte=str(l.get("compte", "")).strip(),
+                        libelle=str(l.get("libelle", "") or ""),
+                        montant=q2(l.get("montant", 0)),
+                        sens=str(l.get("sens", "")).strip().upper(),
+                    )
+                    for l in raw_lines
+                ]
+            except (ValueError, ArithmeticError) as exc:
+                logger.warning("Écriture de la base ignorée (ligne invalide) : %s", exc)
+                continue
+            if not lines:
+                logger.warning("Écriture '%s' ignorée : aucune ligne.",
+                               row.get("piece") or row.get("libelle") or "?")
+                continue
+            entry = JournalEntry(
+                numero=int(row.get("numero") or (self._counter + 1)),
+                date=str(row.get("date", "")) or date_type.today().isoformat(),
+                piece=str(row.get("piece", "")) or f"PCG-{count + 1:06d}",
+                libelle=str(row.get("libelle", "")) or "Écriture réhydratée",
+                lines=lines,
+            )
+            if not entry.is_balanced():
+                logger.warning(
+                    "Écriture #%s (%s) déséquilibrée réhydratée — ignorée : "
+                    "ΣD=%s != ΣC=%s",
+                    entry.numero, entry.libelle, entry.total_debit, entry.total_credit,
+                )
+                continue
+            self.entries.append(entry)
+            max_numero = max(max_numero, entry.numero)
+            count += 1
+        self._counter = max_numero
+        if count:
+            logger.info("Moteur réhydraté : %d écriture(s) restaurée(s) depuis la base", count)
+        return count
