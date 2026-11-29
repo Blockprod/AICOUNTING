@@ -220,6 +220,49 @@ FEW_SHOT_EXAMPLES: list[dict] = [
         "confidence": 0.94,
         "explication": "Amende routière (non déductible fiscalement mais passée en 671) -> charges exceptionnelles.",
     },
+    # --- AJOUTS few-shot (cohérents avec KEYWORD_RULES du classifier) ---
+    {
+        "libelle": "CB REVOLUT FRAIS D'ABONNEMENT PREMIUM",
+        "compte_pcg": "627",
+        "libelle_compte": "Services bancaires et assimilés",
+        "confidence": 0.95,
+        "explication": "Abonnement/note Revolut : services bancaires -> 627 (jamais un achat).",
+    },
+    {
+        "libelle": "PRLVT OPENAI API ABONNEMENT SAAS",
+        "compte_pcg": "651",
+        "libelle_compte": "Redevances pour concessions, brevets, licences",
+        "confidence": 0.95,
+        "explication": "Abonnement logiciel/SAAS/cloud (OpenAI, Google Cloud…) : redevance de licence -> 651.",
+    },
+    {
+        "libelle": "VIREMENT RECU PRESTATION CLIENT MARTIN",
+        "compte_pcg": "706",
+        "libelle_compte": "Prestations de services",
+        "confidence": 0.95,
+        "explication": "Encaissement d'une prestation de services (flux entrant) -> produit 706.",
+    },
+    {
+        "libelle": "FONDS AJOUTES COMPTE EXPLOITANT",
+        "compte_pcg": "108",
+        "libelle_compte": "Compte de l'exploitant",
+        "confidence": 0.95,
+        "explication": "Apport de l'exploitant sur compte courant (entreprise individuelle) -> capitaux propres 108, jamais une recette 7xx.",
+    },
+    {
+        "libelle": "CARTE FNAC ACHAT MATERIEL INFORMATIQUE",
+        "compte_pcg": "607",
+        "libelle_compte": "Achats de marchandises / matériel",
+        "confidence": 0.95,
+        "explication": "Achat au débit chez Fnac/Darty/Boulanger : matériel informatique -> 607 (si > 500 € HT durable : 2183).",
+    },
+    {
+        "libelle": "SELAS AVOCAT DURAND HONORAIRES PLAIDERIE",
+        "compte_pcg": "622",
+        "libelle_compte": "Rémunérations d'intermédiaires et honoraires",
+        "confidence": 0.95,
+        "explication": "Honoraires d'avocat / greffe / INPI -> 622.",
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -234,6 +277,8 @@ TA MISSION : pour chaque libellé de transaction bancaire fourni, déterminer le
 le plus probable (classe 1 à 7, numéro de 3 à 4 chiffres minimum, ex. "6061", "431", "512").
 
 RÈGLES STRICTES :
+- Réponds UNIQUEMENT avec un numéro de compte PCG de 3 à 6 chiffres choisi parmi le \
+référentiel fourni, et une confiance entre 0 et 1.
 - Réponds UNIQUEMENT avec un objet JSON valide, sans texte autour, sans balise markdown.
 - Schéma : {{"compte_pcg": "<numéro>", "libelle_compte": "<intitulé PCG>", "confidence": <float 0..1>, "explication": "<1-2 phrases en français>"}}
 - confidence = 1.0 si certitude totale (libellé explicite), baisse si ambiguïté (0.5 si très incertain).
@@ -244,7 +289,7 @@ fréquent en pratique pour une PME de services/e-commerce française et réduire
 - Sois concis : explication <= 200 caractères.
 
 EXEMPLES (few-shot) :
-{json.dumps(FEW_SHOT_EXAMPLES[:10], ensure_ascii=False, indent=2)}
+{json.dumps(FEW_SHOT_EXAMPLES, ensure_ascii=False, indent=2)}
 """
 
 # ---------------------------------------------------------------------------
