@@ -113,3 +113,27 @@ export interface PcgAccount {
   numero: string;
   libelle: string;
 }
+
+/**
+ * Informations société (« page patron » des documents INPI brandés).
+ * Miroir frontend du modèle Pydantic CompanyInfo (backend/app/main.py).
+ */
+export interface CompanyInfo {
+  name: string;
+  legal_form: string;
+  capital: string;
+  address: string;
+  city: string;
+  rcs: string;
+  siret: string;
+  vat_number: string;
+  manager: string;
+  /** Logo en data URI base64 (ex. "data:image/png;base64,iVBOR…") — max 1 Mo. */
+  logo_data_uri: string;
+}
+
+/** Réponse GET/POST /api/v1/documents/company. */
+export interface CompanyResponse {
+  status: string;
+  company: CompanyInfo;
+}

@@ -777,3 +777,89 @@ class TestSanitize:
         # Texte pollution "Compte 607" => numéro normalisé "607"
         res = LLMClient._sanitize_result({"compte": "Compte 607", "confidence": 0.95})
         assert res["compte"] == "607"
+
+
+# ===================================================================
+# 8. BRANDING « PAGE PATRON » (ajouts — société + logo + en-têtes PDF)
+# ===================================================================
+class TestCompanyBranding:
+    """Enregistrement société + logo, GET/POST /documents/company,
+    en-tête brandé de page 1 dans les templates, html_to_pdf sans brand."""
+
+    LOGO = "data:image/png;base64,AAAA"
+
+    def _company_payload(self):
+        return {
+            "name": "BRAND CO", "legal_form": "SAS", "capital": "2000.00",
+            "address": "9 avenue Test", "city": "Nantes", "rcs": "B 777 888",
+            "siret": "98765432100012", "vat_number": "FR40987654321",
+            "manager": "M. Test", "logo_data_uri": self.LOGO,
+        }
+
+    def test_post_company_avec_logo_200(self, client):
+        r = client.post("/api/v1/documents/company", json=self._company_payload())
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "success"
+
+    def test_get_company_retourne_nom_et_logo(self, client):
+        client.post("/api/v1/documents/company", json=self._company_payload())
+        r = client.get("/api/v1/documents/company")
+        assert r.status_code == 200
+        c = r.json()["company"]
+        assert c["name"] == "BRAND CO"
+        assert c["logo_data_uri"] == self.LOGO
+
+    def test_post_logo_trop_gros_422(self, client):
+        payload = self._company_payload()
+        # Data URI > 1 Mo (le backend rejette via field_validator -> 422)
+        payload["logo_data_uri"] = "data:image/png;base64," + "A" * 1_100_000
+        r = client.post("/api/v1/documents/company", json=payload)
+        assert r.status_code == 422
+        detail = str(r.json().get("detail", "")).lower()
+        assert "logo" in detail or "1 mo" in detail.replace(" ", "")
+
+    def test_render_bilan_contient_logo(self):
+        """L'en-tête brandé de page 1 injecte le data URI du logo dans le HTML."""
+        eng = AccountingEngine()
+        eng.create_double_entry("512", "101", Decimal("10000.00"), date="2025-01-01")
+        bilan = generate_balance_sheet(eng)
+        company = {"name": "BRAND CO", "logo_data_uri": self.LOGO}
+        html = render_bilan(bilan, company)
+        assert self.LOGO in html
+        assert "BRAND CO" in html
+        assert "height:44px" in html
+
+    def test_render_bilan_sans_logo_monogramme(self):
+        """Sans logo : monogramme stylisé (initiales sur carré bleu)."""
+        eng = AccountingEngine()
+        bilan = generate_balance_sheet(eng)
+        html = render_bilan(bilan, {"name": "ZETA", "logo_data_uri": ""})
+        assert "background:#1e3a8a" in html and ">ZE<" in html
+
+    def test_html_to_pdf_sans_brand_regression(self):
+        """html_to_pdf(html) SANS brand fonctionne toujours (régression)."""
+        from app.services.inpi_documents import html_to_pdf
+        eng = AccountingEngine()
+        bilan = generate_balance_sheet(eng)
+        html = render_bilan(bilan, {"name": "PDF CO"})
+        try:
+            pdf = html_to_pdf(html)
+        except RuntimeError:
+            pytest.skip("Aucun moteur PDF disponible (ni weasyprint ni chromium)")
+        assert pdf.startswith(b"%PDF")
+        assert len(pdf) > 1000
+
+    def test_build_brand_structure(self):
+        """build_brand renvoie header/footer Chromium (styles INLINE) + CSS WeasyPrint."""
+        from app.services.inpi_documents import build_brand
+        b = build_brand(self._company_payload())
+        assert b is not None
+        assert set(b) == {"header_chromium", "footer_chromium", "css_weasyprint"}
+        # header : styles inline uniquement + img data-URI si logo
+        assert 'style="' in b["header_chromium"]
+        assert self.LOGO in b["header_chromium"]
+        assert "class=\"pageNumber\"" in b["footer_chromium"]
+        assert "class=\"totalPages\"" in b["footer_chromium"]
+        assert "@top-center" in b["css_weasyprint"]
+        assert "counter(page)" in b["css_weasyprint"]
+        assert "Page" in b["footer_chromium"]

@@ -61,6 +61,9 @@
 </head>
 <body>
 <div class="page">
+  {# « Page patron » : en-tête brandé de page 1 (logo/monogramme + nom + coordonnées).
+     Vide par défaut — chaque document INPI l'active via {% include "_brand_header.html" %}. #}
+  {% block brand_header %}{% endblock %}
   <header class="doc-header">
     <div class="company-block">
       <h1>{{ company.name | default("Société") }}</h1>
