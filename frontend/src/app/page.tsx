@@ -13,6 +13,7 @@ import {
   Wallet,
 } from "lucide-react";
 
+import { CompanyInfoPanel } from "@/components/CompanyInfoPanel";
 import { DropZone } from "@/components/DropZone";
 import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { ValidationTable } from "@/components/ValidationTable";
@@ -557,6 +558,7 @@ function Dashboard() {
         <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
           Étape 4 — Documents INPI
         </h2>
+        <CompanyInfoPanel />
         <DocumentsPanel />
       </section>
 
