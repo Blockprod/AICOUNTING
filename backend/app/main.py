@@ -39,7 +39,7 @@ from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.requests import Request
 
 # ---------------------------------------------------------------------------
@@ -77,6 +77,7 @@ from app.services.inpi_documents import (                          # noqa: E402
     render_pv_ag,
     render_confidentialite,
     html_to_pdf,
+    build_brand,
 )
 from app.models.database import init_db, close_db, get_db          # noqa: E402
 
@@ -411,6 +412,29 @@ class CompanyInfo(BaseModel):
     siret: str = "—"
     vat_number: str = "—"
     manager: str = "Le Président"
+    # Logo en data URI base64 (ex. "data:image/png;base64,iVBORw0…").
+    # Injecté tel quel dans les templates (page 1) et le headerTemplate
+    # Chromium — limité à 1 Mo pour éviter les payloads démesurés.
+    logo_data_uri: str = ""
+
+    @field_validator("logo_data_uri")
+    @classmethod
+    def _validate_logo(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v:
+            return ""
+        if not v.startswith("data:image/"):
+            raise ValueError(
+                "Le logo doit être une data URI d'image "
+                "(ex. 'data:image/png;base64,…')."
+            )
+        if len(v.encode("utf-8")) > 1_000_000:
+            raise ValueError(
+                "Logo trop volumineux : la data URI dépasse 1 Mo "
+                f"({len(v.encode('utf-8')) // 1024} Ko). "
+                "Réduisez l'image ou utilisez un PNG/SVG plus léger."
+            )
+        return v
 
 
 # Cache des dernières transactions classifiées (session de travail)
@@ -742,9 +766,23 @@ async def _render_doc_pdf(html: str, basename: str) -> Response:
     prend le relais avec le même rendu que l'aperçu navigateur. Seul
     RuntimeError("Aucun moteur PDF disponible") atteint ici : réponse 503
     explicite et actionnable plutôt qu'une erreur interne opaque.
+
+    Branding « page patron » : en-tête (logo + nom + coordonnées) et pied de
+    page (mentions légales + pagination Page N/M) RÉPÉTÉS SUR CHAQUE PAGE,
+    construits depuis _company_info via build_brand() :
+      - Chromium : headerTemplate/footerTemplate — STYLES INLINE UNIQUEMENT
+        (contrainte Chromium : ni classes CSS ni feuille externe) + marges
+        top 20mm / bottom 16mm obligatoires, sinon l'en-tête/pied sont rognés ;
+      - WeasyPrint : bloc @page margin boxes injecté dans <head>.
+    ⚠️ Limitation connue : si Chromium n'affiche pas l'image data-URI dans le
+    headerTemplate, dégradation acceptée = en-tête texte répété sur chaque
+    page + logo visible sur la page 1 (bloc brandé des templates Jinja).
     """
+    brand = build_brand(_company_info) if _company_info else None
     try:
-        pdf = await anyio.to_thread.run_sync(html_to_pdf, html)
+        pdf = await anyio.to_thread.run_sync(
+            lambda: html_to_pdf(html, brand=brand)
+        )
     except RuntimeError as exc:       # aucun moteur PDF (weasyprint ET chromium absents)
         logger.warning("PDF indisponible (%s)", exc)
         raise HTTPException(
@@ -783,6 +821,17 @@ async def set_company(info: CompanyInfo) -> dict:
     except Exception as exc:
         logger.warning("Persistance société ignorée : %s", exc)
     return {"status": "success", "company": _company_info}
+
+
+@app.get("/api/v1/documents/company", tags=["documents"],
+         summary="Informations société courantes (logo inclus) — pré-remplissage frontend")
+async def get_company() -> dict:
+    """Retourne le cache _company_info courant (champs + logo_data_uri).
+
+    Vide ({}) si aucune société enregistrée : le frontend applique alors ses
+    propres valeurs par défaut.
+    """
+    return {"status": "success", "company": dict(_company_info)}
 
 
 @app.get("/api/v1/documents/balance-sheet", tags=["documents"],

@@ -205,11 +205,125 @@ def render_confidentialite(company: Optional[dict] = None,
 
 
 # ---------------------------------------------------------------------------
+# Branding « page patron » : en-tête/pied répétés sur CHAQUE page du PDF
+# ---------------------------------------------------------------------------
+# ⚠️ CONTRAINTE CHROMIUM : headerTemplate/footerTemplate n'acceptent NI classes
+# CSS ni feuille de style externe — uniquement des styles INLINE sur les
+# éléments. Les spans <span class="pageNumber">/<span class="totalPages"> sont
+# les seuls sélecteurs reconnus par Chromium (remplacés à l'impression), d'où
+# leur classe obligatoire ici ; tout le reste est stylé en `style=""` inline.
+# LIMITATION CONNUE : Chromium peut ne pas rendre une image data-URI dans le
+# headerTemplate selon les versions/builds — la dégradation acceptée est alors
+# un en-tête texte répété, le logo restant visible sur la page 1 via le bloc
+# brandé injecté dans le corps des templates Jinja (company.logo_data_uri).
+# ---------------------------------------------------------------------------
+
+_BRAND_FONT = "font-family:'Segoe UI',Arial,Helvetica,sans-serif;"
+
+
+def _esc(value: object) -> str:
+    """Échappement minimal pour injection sûre dans un fragment HTML inline."""
+    from markupsafe import escape
+    return str(escape("" if value is None else str(value)))
+
+
+def build_brand(company: Optional[dict]) -> Optional[dict]:
+    """
+    Construit le dict de branding « page patron » depuis les infos société :
+        {
+          "header_chromium": str,  # HTML à styles INLINE (headerTemplate)
+          "footer_chromium": str,  # HTML à styles INLINE (footerTemplate)
+          "css_weasyprint":  str,  # bloc <style> @page margin-boxes
+        }
+    Retourne None si aucune info société significative (comportement actuel).
+    """
+    c = {**DEFAULT_COMPANY, **(company or {})}
+    if not any(str(c.get(k, "")).strip() for k in ("name", "logo_data_uri", "rcs", "siret")):
+        return None
+
+    name = _esc(c.get("name") or "Société")
+    legal_form = _esc(c.get("legal_form") or "")
+    capital = _esc(c.get("capital") or "—")
+    address = _esc(c.get("address") or "")
+    city = _esc(c.get("city") or "")
+    rcs = _esc(c.get("rcs") or "—")
+    siret = _esc(c.get("siret") or "—")
+    logo = str(c.get("logo_data_uri") or "").strip()
+    # Data URI valide uniquement (on n'injecte jamais une URL externe).
+    logo_ok = logo.startswith("data:image/") and len(logo) <= 1_500_000
+
+    coords = " · ".join(x for x in (legal_form, f"capital {capital} €" if capital != "—" else "",
+                                    address, city) if x)
+    img_html = (f"<img src=\"{logo}\" style=\"height:36px;width:auto;"
+                f"margin-right:10px;vertical-align:middle;\" />"
+                if logo_ok else "")
+    header_chromium = (
+        "<div style=\"" + _BRAND_FONT +
+        "display:flex;align-items:center;justify-content:space-between;"
+        "width:100%;padding:0 10mm;font-size:8pt;color:#1e3a8a;\">"
+        f"<div style=\"display:flex;align-items:center;\">{img_html}"
+        f"<div><div style=\"font-weight:700;font-size:10pt;\">{name}</div>"
+        f"<div style=\"font-size:7.5pt;color:#555;\">{coords}</div></div></div>"
+        f"<div style=\"font-size:7.5pt;color:#555;\">Document INPI — dépôt légal</div>"
+        "</div>"
+    )
+    footer_chromium = (
+        "<div style=\"" + _BRAND_FONT +
+        "display:flex;align-items:center;justify-content:space-between;"
+        "width:100%;padding:0 10mm;font-size:8pt;color:#6b7280;\">"
+        f"<span>{name} — {legal_form} au capital de {capital} € — "
+        f"RCS {rcs} — SIRET {siret}</span>"
+        "<span>Page <span class=\"pageNumber\"></span> / "
+        "<span class=\"totalPages\"></span></span>"
+        "</div>"
+    )
+
+    # --- WeasyPrint : @page margin boxes (@top-center / @bottom-center) ---
+    # En content:, url(data-URI) est mal supporté par WeasyPrint dans les
+    # margin boxes -> repli DOCUMENTAIRE : nom + coordonnées en texte (le logo
+    # reste visible sur la page 1, injecté dans le corps par les templates).
+    top_text = f"{name} — {coords}" if coords else name
+    # content: chaînes + counters concaténés (syntaxe CSS : "…" counter(page) …).
+    css_weasyprint = (
+        "@page {\n"
+        "  size: A4 portrait;\n"
+        "  margin-top: 24mm;\n"
+        "  margin-bottom: 20mm;\n"
+        "  @top-center {\n"
+        f"    content: \"{top_text}\";\n"
+        "    font-family: 'Segoe UI', Arial, sans-serif;\n"
+        "    font-size: 8.5pt; color: #1e3a8a; font-weight: 600;\n"
+        "    border-bottom: 1px solid #c7d2fe; width: 100%; padding-bottom: 2mm;\n"
+        "    vertical-align: bottom;\n"
+        "  }\n"
+        "  @bottom-center {\n"
+        f"    content: \"{name} — {legal_form} au capital de {capital} € — "
+        f"RCS {rcs} — SIRET {siret} — Page \" counter(page) \" / \" counter(pages);\n"
+        "    font-family: 'Segoe UI', Arial, sans-serif;\n"
+        "    font-size: 8pt; color: #6b7280;\n"
+        "    border-top: 1px solid #e5e7eb; width: 100%; padding-top: 1.5mm;\n"
+        "    vertical-align: top;\n"
+        "  }\n"
+        "}\n"
+    )
+    return {
+        "header_chromium": header_chromium,
+        "footer_chromium": footer_chromium,
+        "css_weasyprint": css_weasyprint,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Export PDF (double moteur : WeasyPrint preferred, Chromium/Playwright fallback)
 # ---------------------------------------------------------------------------
-def html_to_pdf(html: str) -> bytes:
+def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
     """
     Convertit un document HTML A4 en PDF — double moteur.
+
+    brand : dict build_brand() optionnel — en-tête/pied « page patron » répétés
+    sur chaque page (headerTemplate/footerTemplate Chromium, @page margin boxes
+    WeasyPrint). brand=None => comportement STRICTEMENT inchangé (marges
+    historiques 12mm, aucun template d'en-tête/pied, aucun CSS injecté).
 
     1. WeasyPrint (rendu préféré, pixel-perfect) — mais il exige les
        bibliothèques système GTK3/Pango (libgobject-2.0-0, libpango…),
@@ -235,13 +349,51 @@ def html_to_pdf(html: str) -> bytes:
     Lève RuntimeError("Aucun moteur PDF disponible") si les deux moteurs
     sont indisponibles (cas géré en 503 par la route FastAPI).
     """
+    if brand is None:
+        # --- Comportement actuel STRICTEMENT inchangé (régression tests) ---
+        try:
+            from weasyprint import HTML          # rendu préféré (pixel-perfect)
+            pdf_bytes = HTML(string=html).write_pdf()
+            logger.info("PDF généré via WeasyPrint (%d octets)", len(pdf_bytes))
+            return pdf_bytes
+        except (OSError, ImportError, RuntimeError) as exc:
+            logger.warning("WeasyPrint indisponible (%s) — repli Chromium (Playwright)", exc)
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as p:
+                browser = p.chromium.launch()
+                try:
+                    page = browser.new_page()
+                    page.set_content(html, wait_until="networkidle")
+                    pdf = page.pdf(
+                        format="A4",
+                        print_background=True,
+                        margin={"top": "12mm", "bottom": "12mm",
+                                "left": "10mm", "right": "10mm"},
+                    )
+                finally:
+                    browser.close()
+            if pdf:
+                logger.info("PDF généré via Chromium/Playwright (%d octets)", len(pdf))
+                return pdf
+        except Exception as exc:
+            logger.error("Échec Playwright/Chromium : %s", exc)
+        raise RuntimeError("Aucun moteur PDF disponible (ni weasyprint ni chromium)")
+
+    # --- Branding « page patron » : en-tête/pied répétés sur chaque page ---
+    # WeasyPrint : injection du bloc @page (margin boxes) dans <head>.
     try:
-        from weasyprint import HTML          # rendu préféré (pixel-perfect)
-        pdf_bytes = HTML(string=html).write_pdf()
-        logger.info("PDF généré via WeasyPrint (%d octets)", len(pdf_bytes))
+        from weasyprint import HTML              # type: ignore
+        branded_html = _inject_weasy_css(html, brand.get("css_weasyprint", ""))
+        pdf_bytes = HTML(string=branded_html).write_pdf()
+        logger.info("PDF brandé généré via WeasyPrint (%d octets)", len(pdf_bytes))
         return pdf_bytes
     except (OSError, ImportError, RuntimeError) as exc:
-        logger.warning("WeasyPrint indisponible (%s) — repli Chromium (Playwright)", exc)
+        logger.warning("WeasyPrint indisponible (%s) — repli Chromium brandé", exc)
+
+    # Chromium/Playwright : headerTemplate/footerTemplate (styles INLINE
+    # obligatoires) + marges top 20mm / bottom 16mm — sans ces marges,
+    # Chromium ROGNNE l'en-tête et le pied de page.
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
@@ -252,17 +404,41 @@ def html_to_pdf(html: str) -> bytes:
                 pdf = page.pdf(
                     format="A4",
                     print_background=True,
-                    margin={"top": "12mm", "bottom": "12mm",
+                    header_template=brand.get("header_chromium", ""),
+                    footer_template=brand.get("footer_chromium", ""),
+                    display_header_footer=bool(
+                        brand.get("header_chromium") or brand.get("footer_chromium")),
+                    margin={"top": "20mm", "bottom": "16mm",
                             "left": "10mm", "right": "10mm"},
                 )
             finally:
                 browser.close()
         if pdf:
-            logger.info("PDF généré via Chromium/Playwright (%d octets)", len(pdf))
+            logger.info("PDF brandé généré via Chromium/Playwright (%d octets)", len(pdf))
             return pdf
     except Exception as exc:
-        logger.error("Échec Playwright/Chromium : %s", exc)
+        logger.error("Échec Playwright/Chromium (brand) : %s", exc)
     raise RuntimeError("Aucun moteur PDF disponible (ni weasyprint ni chromium)")
+
+
+def _inject_weasy_css(html: str, css: str) -> str:
+    """Injecte un bloc <style> CSS dans le <head> d'un document HTML complet.
+
+    Repli si pas de </head> : juste après <html…>, puis en préfixe absolu.
+    """
+    if not css:
+        return html
+    block = f"<style>{css}</style>"
+    lowered = html.lower()
+    idx = lowered.find("</head>")
+    if idx != -1:
+        return html[:idx] + block + html[idx:]
+    idx = lowered.find("<html")
+    if idx != -1:
+        close = lowered.find(">", idx)
+        if close != -1:
+            return html[:close + 1] + block + html[close + 1:]
+    return block + html
 
 
 def generate_full_dossier(engine, company: Optional[dict] = None,
