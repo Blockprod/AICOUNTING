@@ -159,7 +159,7 @@ export function getBalance(): Promise<BalanceResponse> {
 /**
  * Téléchargement d'un document INPI via le fetch centralisé
  * (header Authorization conditionnel inclus).
- * @param slug balance-sheet | income-statement | pv-ag | confidentiality | export-pdf
+ * @param slug balance-sheet | income-statement | pv-ag | confidentiality
  * @param format "html" (défaut) ou "pdf"
  */
 export async function fetchDocument(

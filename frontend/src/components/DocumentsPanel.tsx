@@ -5,7 +5,6 @@ import { motion } from "framer-motion";
 import {
   Eye,
   FileText,
-  FolderArchive,
   Loader2,
   Printer,
   ShieldCheck,
@@ -63,15 +62,7 @@ const DOCUMENTS: readonly DocDef[] = [
   },
 ] as const;
 
-/** Le « Dossier complet » n'existe qu'en PDF (export-pdf). */
-const FULL_DOSSIER = {
-  slug: "export-pdf",
-  title: "Dossier complet",
-  description: "Bilan + Compte de résultat + PV AG + Confidentialité en PDF unique.",
-  filename: "dossier_inpi",
-} as const;
-
-type BusyAction = "preview" | "pdf" | "dossier" | "print";
+type BusyAction = "preview" | "pdf" | "print";
 
 export function DocumentsPanel() {
   const { toast, success, error } = useAppToast();
@@ -160,7 +151,7 @@ export function DocumentsPanel() {
   /* ---- Télécharger PDF (fallback HTML si GTK3/WeasyPrint absents) ---- */
   const handleDownloadPdf = useCallback(
     async (slug: string, basename: string) => {
-      setBusy({ slug, action: slug === FULL_DOSSIER.slug ? "dossier" : "pdf" });
+      setBusy({ slug, action: "pdf" });
       try {
         const { blob, contentType } = await getDocumentBlob(slug, "pdf");
         if (contentType.includes("application/pdf")) {
@@ -262,32 +253,6 @@ export function DocumentsPanel() {
           );
         })}
       </div>
-
-      {/* Carte « Dossier complet » — PDF uniquement */}
-      <Card className="border-primary/30">
-        <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
-          <div className="flex items-center gap-2">
-            <div className="rounded-md bg-primary/10 p-2 text-primary">
-              <FolderArchive className="h-4 w-4" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold">{FULL_DOSSIER.title}</p>
-              <p className="text-xs text-muted-foreground">{FULL_DOSSIER.description}</p>
-            </div>
-          </div>
-          <Button
-            onClick={() => void handleDownloadPdf(FULL_DOSSIER.slug, FULL_DOSSIER.filename)}
-            disabled={isLoading(FULL_DOSSIER.slug, "dossier") || busy !== null}
-          >
-            {isLoading(FULL_DOSSIER.slug, "dossier") ? (
-              <Loader2 className="animate-spin" />
-            ) : (
-              <FileText />
-            )}
-            Télécharger le PDF complet
-          </Button>
-        </CardContent>
-      </Card>
 
       {/* Prévisualisation HTML inline (iframe sandboxée, rendu A4) */}
       {previewDoc && (
