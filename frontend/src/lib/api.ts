@@ -132,22 +132,100 @@ export function validateTransactions(
   });
 }
 
-/** Balance générale des écritures enregistrées. */
+/** Balance générale des écritures enregistrées (contrat complet : is_balanced, empty…). */
 export function getBalance(): Promise<BalanceResponse> {
   return request<BalanceResponse>("/api/v1/balance");
 }
 
+/**
+ * Téléchargement d'un document INPI via le fetch centralisé
+ * (header Authorization conditionnel inclus).
+ * @param slug balance-sheet | income-statement | pv-ag | confidentiality | export-pdf
+ * @param format "html" (défaut) ou "pdf"
+ */
+export async function fetchDocument(
+  slug: string,
+  format: "html" | "pdf" = "html"
+): Promise<Response> {
+  const query = format === "pdf" ? "?format=pdf" : "";
+  return requestRaw(`/api/v1/documents/${slug}${query}`);
+}
+
+/** Requête brute (réponse non-JSON conservée : HTML, PDF, blob…). */
+async function requestRaw(path: string, timeoutMs = 120_000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      signal: controller.signal,
+      headers: {
+        ...(API_TOKEN ? { Authorization: `Bearer ${API_TOKEN}` } : {}),
+      },
+    });
+    if (!res.ok) await parseError(res);
+    return res;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if ((err as Error)?.name === "AbortError") {
+      throw new ApiError(408, "Délai dépassé", `L'API n'a pas répondu dans les ${timeoutMs / 1000}s.`);
+    }
+    throw new ApiError(0, "API injoignable", `Vérifiez que le backend tourne sur ${API_URL}.`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Récupère un document INPI en texte HTML (pour prévisualisation inline). */
+export async function getDocumentHtml(slug: string): Promise<string> {
+  const res = await fetchDocument(slug, "html");
+  return await res.text();
+}
+
+/**
+ * Récupère un document INPI en blob. Retourne aussi le content-type afin que
+ * l'appelant détecte le fallback HTML (GTK3/WeasyPrint absents) quand il
+ * demandait un PDF.
+ */
+export async function getDocumentBlob(
+  slug: string,
+  format: "html" | "pdf" = "pdf"
+): Promise<{ blob: Blob; contentType: string }> {
+  const res = await fetchDocument(slug, format);
+  return { blob: await res.blob(), contentType: res.headers.get("content-type") ?? "" };
+}
+
 /** Téléchargement du FEC (Fichier des Écritures Comptables). */
 export async function downloadFec(): Promise<Blob> {
+  const res = await fetchDocumentLegacyFec();
+  return res.blob();
+}
+
+async function fetchDocumentLegacyFec(): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60_000);
   try {
     const res = await fetch(`${API_URL}/api/v1/export/fec`, { signal: controller.signal });
     if (!res.ok) await parseError(res);
-    return await res.blob();
+    return res;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Déclenche le téléchargement d'un blob côté client.
+ * revokeObjectURL différé : certains navigateurs annulent le téléchargement
+ * si l'URL est révoquée immédiatement après click().
+ */
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export { API_URL };

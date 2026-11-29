@@ -49,23 +49,36 @@ export interface ClassifyResponse {
   results: ClassifiedTransaction[];
 }
 
-/** Ligne de la balance générale — GET /api/v1/balance */
+/** Ligne de la balance générale — GET /api/v1/balance (miroir du bloc `balance` backend) */
 export interface BalanceRow {
-  compte_num: string;
-  compte_lib: string;
-  total_debit: number;
-  total_credit: number;
-  solde_debiteur: number;
-  solde_crediteur: number;
+  compte: string;
+  libelle: string;
+  debit_total: string;
+  credit_total: string;
+  debit_solde: string;
+  credit_solde: string;
 }
 
+/** Bloc `balance` renvoyé par GET /api/v1/balance (toutes valeurs Decimal -> chaînes). */
+export interface BalanceBlock {
+  rows: BalanceRow[];
+  total_debit: string;
+  total_credit: string;
+  total_debit_solde: string;
+  total_credit_solde: string;
+  balanced: boolean;
+}
+
+/** Contrat complet de GET /api/v1/balance. */
 export interface BalanceResponse {
   status: string;
+  balance: BalanceBlock;
+  par_classe: Record<string, string>;
   nb_ecritures: number;
-  total_debit: number;
-  total_credit: number;
-  equilibre: boolean;
-  rows: BalanceRow[];
+  total_debit: string;
+  total_credit: string;
+  is_balanced: boolean;
+  empty: boolean;
 }
 
 /** Payload de POST /api/v1/transactions/validate */
