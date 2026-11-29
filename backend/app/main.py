@@ -29,6 +29,7 @@ import os
 import re
 import secrets
 import unicodedata
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -634,11 +635,20 @@ async def balance() -> dict:
     engine = get_engine()
     bal = engine.generate_balance()
     totals = engine.class_totals()
+    # Totaux calculés depuis le moteur Decimal : somme des lignes D et C de
+    # toutes les écritures du journal (jamais de float -> comparaison exacte).
+    total_debit = sum((e.total_debit for e in engine.entries), Decimal("0.00"))
+    total_credit = sum((e.total_credit for e in engine.entries), Decimal("0.00"))
     return {
         "status": "success",
         "balance": bal,
         "par_classe": {k: str(v) for k, v in totals.items()},
         "nb_ecritures": len(engine.entries),
+        "total_debit": f"{total_debit:.2f}",
+        "total_credit": f"{total_credit:.2f}",
+        # Comparaison DECIMAL stricte — un journal vide est équilibré par convention.
+        "is_balanced": bool(total_debit == total_credit),
+        "empty": len(engine.entries) == 0,
     }
 
 

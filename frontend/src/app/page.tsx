@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { DropZone } from "@/components/DropZone";
+import { DocumentsPanel } from "@/components/DocumentsPanel";
 import { ValidationTable } from "@/components/ValidationTable";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,9 +27,27 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { classifyTransactions, downloadFec, getBalance, validateTransactions, ApiError } from "@/lib/api";
+import {
+  classifyTransactions,
+  downloadBlob,
+  downloadFec,
+  getBalance,
+  validateTransactions,
+  ApiError,
+} from "@/lib/api";
 import { cn, formatAmount } from "@/lib/utils";
-import type { BalanceRow, ClassifiedTransaction, RawTransaction } from "@/types";
+import type {
+  BalanceResponse,
+  BalanceRow,
+  ClassifiedTransaction,
+  RawTransaction,
+} from "@/types";
+
+/** Convertit une chaîne Decimal backend ("1234.56") en number pour affichage EUR. */
+function toNumber(value: string | undefined): number {
+  const n = Number.parseFloat(value ?? "");
+  return Number.isFinite(n) ? n : 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* Stepper 3 étapes : Upload -> Validation -> Export                   */
@@ -80,14 +99,14 @@ function Stepper({ current }: { current: 1 | 2 | 3 }) {
 /* Dashboard principal                                                 */
 /* ------------------------------------------------------------------ */
 function Dashboard() {
-  const { success, error } = useAppToast();
+  const { toast, success, error } = useAppToast();
 
   const [raw, setRaw] = useState<RawTransaction[]>([]);
   const [rows, setRows] = useState<ClassifiedTransaction[]>([]);
   const [classifying, setClassifying] = useState(false);
   const [validating, setValidating] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [balance, setBalance] = useState<BalanceRow[] | null>(null);
+  const [balance, setBalance] = useState<BalanceResponse | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
 
   const step: 1 | 2 | 3 = rows.length > 0 ? (rows.every((r) => r.statut === "validated") ? 3 : 2) : raw.length > 0 ? 2 : 1;
@@ -191,14 +210,41 @@ function Dashboard() {
     [rows, error, success]
   );
 
-  /* ---- Balance générale ---- */
+  /* ---- Balance générale (contrat complet backend) ---- */
   const loadBalance = useCallback(async () => {
+    // État frontend vide -> pas d'appel backend, toast INFO neutre.
+    if (totals.validated === 0 && rows.length === 0) {
+      setBalance(null);
+      toast({
+        title: "Aucune écriture",
+        description: "Aucune écriture : importez et validez d'abord un relevé CSV.",
+      });
+      return;
+    }
     setBalanceLoading(true);
     try {
       const res = await getBalance();
-      setBalance(res.rows);
-      if (!res.equilibre) {
-        error({ title: "Balance déséquilibrée !", description: "Σ Débits ≠ Σ Crédits — vérifiez les écritures." });
+      if (res.empty) {
+        // Backend confirmé vide : info neutre, aucun tableau, aucun toast rouge.
+        setBalance(null);
+        toast({
+          title: "Aucune écriture",
+          description: "Aucune écriture : importez et validez d'abord un relevé CSV.",
+        });
+      } else if (res.is_balanced) {
+        setBalance(res);
+        success({
+          title: "Balance équilibrée",
+          description: `Σ Débits = Σ Crédits = ${formatAmount(toNumber(res.total_debit))}`,
+        });
+      } else {
+        // Vrai déséquilibre : seul cas où le toast rouge est légitime.
+        setBalance(res);
+        error({
+          title: "Balance déséquilibrée !",
+          description: `Σ Débits (${formatAmount(toNumber(res.total_debit))}) ≠ ` +
+            `Σ Crédits (${formatAmount(toNumber(res.total_credit))}) — vérifiez les écritures.`,
+        });
       }
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
@@ -206,19 +252,14 @@ function Dashboard() {
     } finally {
       setBalanceLoading(false);
     }
-  }, [error]);
+  }, [rows.length, totals.validated, toast, success, error]);
 
   /* ---- Export FEC ---- */
   const handleExportFec = useCallback(async () => {
     setExporting(true);
     try {
       const blob = await downloadFec();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "AICCOUNTING_FEC.txt";
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, "AICCOUNTING_FEC.txt");
       success({ title: "FEC téléchargé", description: "Fichier des Écritures Comptables au format légal." });
     } catch (err) {
       const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
@@ -328,8 +369,17 @@ function Dashboard() {
           )}
         </div>
 
-        {balance && balance.length > 0 && (
+        {balance && !balance.empty && balance.balance.rows.length > 0 && (
           <div className="overflow-x-auto rounded-lg border bg-card">
+            <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground">
+              <Badge variant={balance.is_balanced ? "success" : "destructive"}>
+                {balance.is_balanced ? "Journal équilibré" : "Déséquilibre détecté"}
+              </Badge>
+              <span className="tabular">
+                Σ Débits = {formatAmount(toNumber(balance.total_debit))} · Σ Crédits ={" "}
+                {formatAmount(toNumber(balance.total_credit))} · {balance.nb_ecritures} écriture(s)
+              </span>
+            </div>
             <Table className="min-w-[640px]">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -341,25 +391,44 @@ function Dashboard() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {balance.map((r) => (
-                  <TableRow key={r.compte_num}>
-                    <TableCell className="tabular font-semibold">{r.compte_num}</TableCell>
-                    <TableCell className="text-muted-foreground">{r.compte_lib}</TableCell>
-                    <TableCell className="tabular text-right">{formatAmount(r.total_debit)}</TableCell>
-                    <TableCell className="tabular text-right">{formatAmount(r.total_credit)}</TableCell>
-                    <TableCell
-                      className={cn("tabular text-right font-medium", r.solde_debiteur > 0 ? "text-red-400" : "text-emerald-400")}
-                    >
-                      {r.solde_debiteur > 0
-                        ? `D ${formatAmount(r.solde_debiteur)}`
-                        : `C ${formatAmount(r.solde_crediteur)}`}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {balance.balance.rows.map((r: BalanceRow) => {
+                  const soldeDeb = toNumber(r.debit_solde);
+                  const soldeCred = toNumber(r.credit_solde);
+                  return (
+                    <TableRow key={r.compte}>
+                      <TableCell className="tabular font-semibold">{r.compte}</TableCell>
+                      <TableCell className="text-muted-foreground">{r.libelle}</TableCell>
+                      <TableCell className="tabular text-right">
+                        {formatAmount(toNumber(r.debit_total))}
+                      </TableCell>
+                      <TableCell className="tabular text-right">
+                        {formatAmount(toNumber(r.credit_total))}
+                      </TableCell>
+                      <TableCell
+                        className={cn(
+                          "tabular text-right font-medium",
+                          soldeDeb > 0 ? "text-red-400" : "text-emerald-400"
+                        )}
+                      >
+                        {soldeDeb > 0
+                          ? `D ${formatAmount(soldeDeb)}`
+                          : `C ${formatAmount(soldeCred)}`}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>
         )}
+      </section>
+
+      {/* Étape 4 : Documents INPI (prévisualisation inline + PDF) */}
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+          Étape 4 — Documents INPI
+        </h2>
+        <DocumentsPanel />
       </section>
 
       <footer className="mt-auto pt-6 text-center text-xs text-muted-foreground">

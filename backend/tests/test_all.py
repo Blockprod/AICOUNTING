@@ -490,6 +490,53 @@ class TestAPI:
             total_credit += float(cols[10].replace(",", "."))  # MontantCredit
         assert round(total_debit, 2) == round(total_credit, 2)   # ΣD == ΣC
 
+    def test_balance_contrat_complet(self, client):
+        """Contrat GET /api/v1/balance : is_balanced (bool, comparaison DECIMAL),
+        total_debit/total_credit (chaînes "x.xx"), empty — le frontend ne doit
+        JAMAIS recevoir is_balanced absent/falsy sur un journal équilibré."""
+        engine = get_engine()
+
+        # ---- Application neuve (moteur vide) : empty=True ET is_balanced=True
+        engine.reset()
+        r = client.get("/api/v1/balance")
+        assert r.status_code == 200
+        body = r.json()
+        for field in ("status", "balance", "par_classe", "nb_ecritures",
+                      "total_debit", "total_credit", "is_balanced", "empty"):
+            assert field in body, f"champ manquant dans /api/v1/balance : {field}"
+        assert body["empty"] is True
+        assert body["is_balanced"] is True          # un journal vide est équilibré
+        assert body["nb_ecritures"] == 0
+        assert body["total_debit"] == body["total_credit"] == "0.00"
+
+        # ---- Après validate (payload EXACT du frontend, sans 'source')
+        payload = {
+            "transactions": [
+                {"id": 1, "date": "2025-03-01", "libelle": "CB AMAZON",
+                 "debit": 120.0, "credit": 0.0, "compte_pcg": "607"},
+                {"id": 2, "date": "2025-03-08",
+                 "libelle": "VIREMENT CLIENT FACTURE 2025-045",
+                 "debit": 0.0, "credit": 1500.0, "compte_pcg": "707"},
+            ]
+        }
+        v = client.post("/api/v1/transactions/validate", json=payload)
+        assert v.status_code == 200
+        assert v.json()["entries_created"] >= 2
+
+        r = client.get("/api/v1/balance")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "success"
+        assert body["empty"] is False
+        assert body["is_balanced"] is True           # plus jamais de faux négatif
+        assert isinstance(body["is_balanced"], bool)
+        # Chaînes identiques issues du moteur Decimal (jamais de float).
+        assert body["total_debit"] == body["total_credit"]
+        assert body["nb_ecritures"] == len(engine.entries) > 0
+        # Cohérence avec les totaux du bloc balance lui-même.
+        assert body["balance"]["balanced"] is True
+        assert Decimal(body["total_debit"]) > Decimal("0")
+
     def test_documents_endpoints(self, client):
         for path in ("/api/v1/documents/balance-sheet",
                      "/api/v1/documents/income-statement"):
