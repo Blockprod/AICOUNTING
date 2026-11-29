@@ -26,7 +26,8 @@ aiosqlite>=0.20.0                 # fallback async SQLite (init_db)
 # Documents INPI (HTML Jinja2 -> PDF A4)
 jinja2>=3.1.0
 weasyprint>=62.0                  # export PDF préféré (dépendances système : pango/cairo, absent sous Windows)
-xhtml2pdf>=0.2.16                 # repli PDF 100 % Python (aucun GTK requis — Windows)
+playwright>=1.48.0                # repli PDF Chromium headless (même rendu que l'aperçu ; après install : python -m playwright install chromium)
+pypdf>=5.1.0                      # fusion des pages du dossier complet + extraction texte (tests anti-troncature)
 
 # Tests
 pytest>=8.0.0
