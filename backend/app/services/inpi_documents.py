@@ -16,6 +16,7 @@ HTML/PDF ne dépend jamais du LLM.
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 from datetime import datetime
@@ -204,23 +205,47 @@ def render_confidentialite(company: Optional[dict] = None,
 
 
 # ---------------------------------------------------------------------------
-# Export PDF (WeasyPrint)
+# Export PDF (double moteur : WeasyPrint preferred, xhtml2pdf fallback)
 # ---------------------------------------------------------------------------
 def html_to_pdf(html: str) -> bytes:
     """
-    Convertit un document HTML A4 en PDF via WeasyPrint.
-    Import paresseux : weasyprint n'est requis qu'à l'appel (tests légers).
+    Convertit un document HTML A4 en PDF — double moteur.
+
+    1. WeasyPrint (rendu préféré, pixel-perfect) — mais il exige les
+       bibliothèques système GTK3/Pango (libgobject-2.0-0, libpango…),
+       absentes par défaut sous Windows : l'import peut lever OSError,
+       ImportError ou RuntimeError.
+    2. Repli xhtml2pdf : pur Python, aucune dépendance système, donc le
+       téléchargement PDF fonctionne sous Windows sans installation manuelle.
+
+    Note de mise en page : xhtml2pdf ne gère que le CSS simple (tables,
+    titres, couleurs). Si la mise en page A4 se dégrade avec ce repli,
+    installer GTK3/Pango (ou utiliser Linux/macOS) pour réactiver WeasyPrint,
+    qui reste le moteur préféré quand il est disponible.
+
+    Lève RuntimeError("Aucun moteur PDF disponible") si les deux moteurs
+    sont indisponibles (cas géré en 503 par la route FastAPI).
     """
     try:
-        from weasyprint import HTML
-    except ImportError as exc:  # pragma: no cover
-        raise RuntimeError(
-            "WeasyPrint n'est pas installé (pip install weasyprint). "
-            "Sous Linux : apt-get install libpango-1.0-0 libcairo2."
-        ) from exc
-    pdf_bytes = HTML(string=html).write_pdf()
-    logger.info("PDF généré (%d octets)", len(pdf_bytes))
-    return pdf_bytes
+        from weasyprint import HTML          # rendu préféré (pixel-perfect)
+        pdf_bytes = HTML(string=html).write_pdf()
+        logger.info("PDF généré via WeasyPrint (%d octets)", len(pdf_bytes))
+        return pdf_bytes
+    except (OSError, ImportError, RuntimeError) as exc:
+        logger.warning("WeasyPrint indisponible (%s) — repli xhtml2pdf", exc)
+    from xhtml2pdf import pisa               # 100 % Python, aucun GTK requis
+    buf = io.BytesIO()
+    # encoding omis : html5lib lève TypeError si un encodage est passé avec
+    # une entrée str (unicode) ; le UTF-8 est détecté automatiquement.
+    try:
+        status = pisa.CreatePDF(io.StringIO(html), dest=buf)
+    except Exception as exc:  # repli cassé (dépendance absente/corrompue)
+        raise RuntimeError("Aucun moteur PDF disponible") from exc
+    if not status.err and buf.getvalue():
+        pdf_bytes = buf.getvalue()
+        logger.info("PDF généré via xhtml2pdf (%d octets)", len(pdf_bytes))
+        return pdf_bytes
+    raise RuntimeError("Aucun moteur PDF disponible")
 
 
 def generate_full_dossier(engine, company: Optional[dict] = None,
