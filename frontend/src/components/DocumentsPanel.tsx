@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   Eye,
   FileText,
   FolderArchive,
   Loader2,
+  Printer,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -70,7 +71,7 @@ const FULL_DOSSIER = {
   filename: "dossier_inpi",
 } as const;
 
-type BusyAction = "preview" | "pdf" | "dossier";
+type BusyAction = "preview" | "pdf" | "dossier" | "print";
 
 export function DocumentsPanel() {
   const { toast, success, error } = useAppToast();
@@ -78,6 +79,7 @@ export function DocumentsPanel() {
   const [busy, setBusy] = useState<{ slug: string; action: BusyAction } | null>(null);
   const [previewSlug, setPreviewSlug] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string>("");
+  const previewRef = useRef<HTMLIFrameElement>(null);
 
   const isLoading = useCallback(
     (slug: string, action: BusyAction): boolean =>
@@ -113,6 +115,47 @@ export function DocumentsPanel() {
     setPreviewSlug(null);
     setPreviewHtml("");
   }, []);
+
+  /* ---- Imprimer / Enregistrer en PDF via le navigateur ---- */
+  /* Zéro dépendance backend : ouvre la prévisualisation HTML puis
+     iframe.contentWindow.print() -> dialogue d'impression du navigateur
+     (« Enregistrer au format PDF »). */
+  const handlePrint = useCallback(
+    async (doc: DocDef) => {
+      setBusy({ slug: doc.slug, action: "print" });
+      try {
+        let html = previewSlug === doc.slug ? previewHtml : "";
+        if (!html) {
+          html = await getDocumentHtml(doc.slug);
+          setPreviewHtml(html);
+          setPreviewSlug(doc.slug);
+        }
+        toast({
+          title: "Dans la fenêtre d'impression, choisissez « Enregistrer en PDF »",
+          description: `Impression du document « ${doc.title} » depuis le navigateur.`,
+        });
+        // Laisser React monter l'iframe (ou mettre à jour srcDoc) avant print().
+        window.setTimeout(() => {
+          const win = previewRef.current?.contentWindow;
+          if (win) {
+            win.focus();
+            win.print();
+          } else {
+            error({
+              title: "Impression impossible",
+              description: "La prévisualisation n'est pas prête, réessayez.",
+            });
+          }
+        }, 300);
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
+        error({ title: `Impression impossible (${doc.title})`, description: msg });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [previewSlug, previewHtml, toast, error]
+  );
 
   /* ---- Télécharger PDF (fallback HTML si GTK3/WeasyPrint absents) ---- */
   const handleDownloadPdf = useCallback(
@@ -162,6 +205,7 @@ export function DocumentsPanel() {
           const Icon = doc.icon;
           const previewing = isLoading(doc.slug, "preview");
           const downloading = isLoading(doc.slug, "pdf");
+          const printing = isLoading(doc.slug, "print");
           const isShown = previewSlug === doc.slug;
           return (
             <Card key={doc.slug} className="border-bg-card">
@@ -183,7 +227,7 @@ export function DocumentsPanel() {
                     variant="outline"
                     size="sm"
                     onClick={() => void handlePreview(doc)}
-                    disabled={previewing || downloading}
+                    disabled={previewing || downloading || printing}
                   >
                     {previewing ? (
                       <Loader2 className="animate-spin" />
@@ -197,10 +241,20 @@ export function DocumentsPanel() {
                   <Button
                     size="sm"
                     onClick={() => void handleDownloadPdf(doc.slug, doc.filename)}
-                    disabled={previewing || downloading}
+                    disabled={previewing || downloading || printing}
                   >
                     {downloading ? <Loader2 className="animate-spin" /> : <FileText />}
                     Télécharger PDF
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handlePrint(doc)}
+                    disabled={previewing || downloading || printing}
+                    title="Ouvre la prévisualisation puis le dialogue d'impression du navigateur"
+                  >
+                    {printing ? <Loader2 className="animate-spin" /> : <Printer />}
+                    Imprimer / PDF navigateur
                   </Button>
                 </div>
               </CardContent>
@@ -252,8 +306,9 @@ export function DocumentsPanel() {
             </Button>
           </div>
           <iframe
+            ref={previewRef}
             title={`Prévisualisation ${previewDoc.title}`}
-            sandbox="allow-same-origin"
+            sandbox="allow-same-origin allow-modals allow-popups allow-scripts"
             srcDoc={previewHtml}
             className={cn(
               "h-[70vh] w-full rounded-lg border bg-white shadow-inner"

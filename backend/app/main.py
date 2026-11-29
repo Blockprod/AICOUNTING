@@ -735,12 +735,25 @@ async def export_fec(
 # Documents INPI
 # ---------------------------------------------------------------------------
 async def _render_doc_pdf(html: str, basename: str) -> Response:
-    """P1 #8 : rendu PDF WeasyPrint (bloquant) exécuté dans un thread."""
+    """P1 #8 : rendu PDF (WeasyPrint, repli xhtml2pdf) exécuté dans un thread.
+
+    html_to_pdf gère le double moteur : l'OSError WeasyPrint (GTK3 absent,
+    typiquement sous Windows) ne remonte plus en 500 — xhtml2pdf prend le
+    relais. Seul RuntimeError("Aucun moteur PDF disponible") atteint ici :
+    réponse 503 explicite plutôt qu'une erreur interne.
+    """
     try:
         pdf = await anyio.to_thread.run_sync(html_to_pdf, html)
-    except RuntimeError as exc:       # weasyprint/GTK absent
-        logger.warning("PDF indisponible (%s) -> renvoi HTML", exc)
-        return HTMLResponse(html)
+    except RuntimeError as exc:       # aucun moteur PDF (weasyprint ET xhtml2pdf absents)
+        logger.warning("PDF indisponible (%s)", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Export PDF temporairement indisponible : aucun moteur PDF "
+                "installé (WeasyPrint/xhtml2pdf). Utilisez le bouton "
+                "« Imprimer » du navigateur pour enregistrer en PDF."
+            ),
+        ) from exc
     except Exception:
         logger.exception("Échec du rendu PDF '%s'", basename)
         raise HTTPException(status_code=500,
@@ -885,18 +898,25 @@ async def documents_export_pdf(
     ))
     try:
         from weasyprint import HTML as WHTML  # noqa: F401
-    except (RuntimeError, ImportError) as exc:  # weasyprint/GTK absent
-        logger.warning("WeasyPrint indisponible (%s)", exc)
-        raise HTTPException(status_code=503,
-                            detail="Export PDF temporairement indisponible.")
+        weasy_ok = True
+    except (OSError, RuntimeError, ImportError) as exc:  # weasyprint/GTK absent
+        logger.warning("WeasyPrint indisponible (%s) -> repli html_to_pdf", exc)
+        weasy_ok = False
+
+    def _render_pages() -> list[bytes]:
+        """Rendu de chaque page en PDF (WeasyPrint si OK, sinon double moteur)."""
+        if weasy_ok:
+            return [WHTML(string=p).write_pdf() for p in pages]
+        return [html_to_pdf(p) for p in pages]
+
     try:
         import pypdf
 
         def _merge_pdf() -> bytes:
-            """P1 #8 : WeasyPrint.write_pdf() + fusion pypdf (très bloquants)."""
+            """P1 #8 : write_pdf() + fusion pypdf (très bloquants)."""
             writer_pdf = pypdf.PdfWriter()
-            for page_html in pages:
-                reader = pypdf.PdfReader(io.BytesIO(WHTML(string=page_html).write_pdf()))
+            for pdf_bytes in _render_pages():
+                reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
                 for p in reader.pages:
                     writer_pdf.add_page(p)
             buf = io.BytesIO()

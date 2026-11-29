@@ -16,6 +16,7 @@ Exécution :  cd backend && python -m pytest tests/ -v
 from __future__ import annotations
 
 import logging
+import types
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -377,6 +378,31 @@ class TestInpiDocuments:
         pdf = html_to_pdf(render_bilan(self.bilan, self.COMPANY, self.FY))
         assert pdf.startswith(b"%PDF")
         assert len(pdf) > 1000
+
+    def test_html_to_pdf_fallback(self, monkeypatch):
+        """WeasyPrint indisponible (OSError GTK3/Windows simulé) -> repli
+        xhtml2pdf : html_to_pdf retourne des bytes non vides au format PDF."""
+        pytest.importorskip("xhtml2pdf", reason="repli xhtml2pdf non installé")
+        import sys
+
+        import app.services.inpi_documents as mod
+
+        class _BrokenWeasyPrint:
+            """Lève OSError à l'import, comme sous Windows sans libgobject."""
+
+            def __init__(self, *a, **kw):
+                raise OSError("cannot load library 'libgobject-2.0-0'")
+
+        fake = types.ModuleType("weasyprint")
+        fake.HTML = _BrokenWeasyPrint
+        monkeypatch.setitem(sys.modules, "weasyprint", fake)
+
+        pdf = mod.html_to_pdf("<html><body><h1>AICOUNTING</h1>"
+                              "<table><tr><td>Actif</td><td>1 000</td></tr>"
+                              "</table></body></html>")
+        assert isinstance(pdf, bytes)
+        assert pdf  # non vide
+        assert pdf.startswith(b"%PDF")
 
 
 # ===================================================================
