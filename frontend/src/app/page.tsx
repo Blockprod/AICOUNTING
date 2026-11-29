@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import {
   AlertTriangle,
@@ -33,8 +33,10 @@ import {
   downloadBlob,
   downloadFec,
   getBalance,
+  getClassifyProgress,
   validateTransactions,
   ApiError,
+  type ClassifyProgress,
 } from "@/lib/api";
 import { cn, formatAmount } from "@/lib/utils";
 import type {
@@ -97,6 +99,63 @@ function Stepper({ current }: { current: 1 | 2 | 3 }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Carte de progression RÉELLE de la classification (polling 800 ms)   */
+/* ------------------------------------------------------------------ */
+const PROGRESS_POLL_MS = 800;
+
+interface ClassifyProgressState {
+  done: number;
+  total: number;
+  percent: number;
+  /** false si l'endpoint /classify/progress est indisponible (404, vieux backend). */
+  available: boolean;
+}
+
+function ClassifyProgressCard({ state }: { state: ClassifyProgressState }) {
+  const determinate = state.available && state.total > 0;
+  const percent = Math.max(0, Math.min(100, state.percent));
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="rounded-xl border border-primary/30 bg-primary/5 p-4"
+    >
+      <div className="flex items-center gap-2 text-sm font-medium">
+        <Sparkles className="h-4 w-4 shrink-0 animate-pulse text-primary" />
+        {determinate ? (
+          <span>
+            Votre IA locale analyse votre relevé… ligne{" "}
+            <span className="tabular-nums font-semibold text-emerald-500">
+              {state.done}/{state.total}
+            </span>
+          </span>
+        ) : (
+          <span>Votre IA locale analyse votre relevé…</span>
+        )}
+      </div>
+
+      {/* Barre de progression */}
+      <div className="mt-3 flex items-center gap-3">
+        <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
+          {determinate ? (
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-primary to-emerald-500 transition-[width] duration-300 ease-out"
+              style={{ width: `${percent}%` }}
+            />
+          ) : (
+            /* Repli indéterminé : endpoint progress indisponible -> animation shimmer */
+            <div className="absolute inset-y-0 w-1/3 animate-pulse rounded-full bg-gradient-to-r from-primary via-emerald-500 to-primary" />
+          )}
+        </div>
+        <span className="tabular-nums w-12 text-right text-sm font-semibold text-emerald-500">
+          {determinate ? `${percent}%` : "—"}
+        </span>
+      </div>
+    </motion.div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Dashboard principal                                                 */
 /* ------------------------------------------------------------------ */
 function Dashboard() {
@@ -105,12 +164,61 @@ function Dashboard() {
   const [raw, setRaw] = useState<RawTransaction[]>([]);
   const [rows, setRows] = useState<ClassifiedTransaction[]>([]);
   const [classifying, setClassifying] = useState(false);
+  const [progress, setProgress] = useState<ClassifyProgressState>({
+    done: 0,
+    total: 0,
+    percent: 0,
+    available: true,
+  });
   const [validating, setValidating] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [balance, setBalance] = useState<BalanceResponse | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
   /** true si la dernière auto-validation a échoué (affiche « Relancer la validation »). */
   const [validationFailed, setValidationFailed] = useState(false);
+
+  /* ---- Polling de progression : useRef + cleanup garanti ---- */
+  const progressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopProgressPolling = useCallback(() => {
+    if (progressTimerRef.current !== null) {
+      clearInterval(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+  }, []);
+
+  const startProgressPolling = useCallback(
+    (totalAttendu: number) => {
+      stopProgressPolling();
+      setProgress({ done: 0, total: totalAttendu, percent: 0, available: true });
+      const tick = async () => {
+        try {
+          const p: ClassifyProgress = await getClassifyProgress();
+          setProgress({
+            done: p.done,
+            total: p.total > 0 ? p.total : totalAttendu,
+            percent: p.percent,
+            available: true,
+          });
+        } catch (err) {
+          // Endpoint indisponible (404 backend ancien, réseau…) : on bascule
+          // sur l'animation indéterminée SANS crash ni spam console.
+          const status = err instanceof ApiError ? err.status : -1;
+          if (status === 404 || status === 0) {
+            setProgress((prev) =>
+              prev.available ? { ...prev, available: false } : prev
+            );
+          }
+        }
+      };
+      void tick(); // premier relevé immédiat, puis toutes les 800 ms
+      progressTimerRef.current = setInterval(tick, PROGRESS_POLL_MS);
+    },
+    [stopProgressPolling]
+  );
+
+  // Cleanup garanti au démontage de la page (aucun interval orphelin).
+  useEffect(() => stopProgressPolling, [stopProgressPolling]);
 
   const step: 1 | 2 | 3 = rows.length > 0 ? (rows.every((r) => r.statut === "validated") ? 3 : 2) : raw.length > 0 ? 2 : 1;
 
@@ -195,8 +303,10 @@ function Dashboard() {
       setBalance(null);
       setValidationFailed(false);
       setClassifying(true);
+      startProgressPolling(transactions.length);
       try {
         const res = await classifyTransactions(transactions);
+        stopProgressPolling();
         setRows(res.results);
         success({
           title: "Classification terminée",
@@ -209,10 +319,11 @@ function Dashboard() {
         const msg = err instanceof ApiError ? err.detail ?? err.message : String(err);
         error({ title: "Échec de la classification", description: msg });
       } finally {
+        stopProgressPolling(); // cleanup garanti dès la réponse (succès ou échec)
         setClassifying(false);
       }
     },
-    [success, error, autoValidate]
+    [success, error, autoValidate, startProgressPolling, stopProgressPolling]
   );
 
   /* ---- Relance manuelle de l'auto-validation (seulement si échec précédent) ---- */
@@ -329,17 +440,18 @@ function Dashboard() {
         </CardContent>
       </Card>
 
-      {/* Classification / auto-validation en cours */}
-      {(classifying || validating) && (
+      {/* Classification : carte de progression RÉELLE (polling /classify/progress) */}
+      {classifying && <ClassifyProgressCard state={progress} />}
+
+      {/* Auto-validation en cours (bandeau classique, non bloquant) */}
+      {validating && !classifying && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           className="flex items-center justify-center gap-3 rounded-lg border border-primary/30 bg-primary/5 p-4 text-sm"
         >
           <Loader2 className="h-5 w-5 animate-spin text-primary" />
-          {classifying
-            ? "Classification LLM des libellés vers le PCG… (Ollama local — RTX 5080)"
-            : "Auto-validation des imputations → écritures en partie double…"}
+          Auto-validation des imputations → écritures en partie double…
           <Badge variant="outline">{raw.length} ligne(s)</Badge>
         </motion.div>
       )}
