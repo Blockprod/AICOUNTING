@@ -205,7 +205,7 @@ def render_confidentialite(company: Optional[dict] = None,
 
 
 # ---------------------------------------------------------------------------
-# Export PDF (double moteur : WeasyPrint preferred, xhtml2pdf fallback)
+# Export PDF (double moteur : WeasyPrint preferred, Chromium/Playwright fallback)
 # ---------------------------------------------------------------------------
 def html_to_pdf(html: str) -> bytes:
     """
@@ -215,13 +215,22 @@ def html_to_pdf(html: str) -> bytes:
        bibliothèques système GTK3/Pango (libgobject-2.0-0, libpango…),
        absentes par défaut sous Windows : l'import peut lever OSError,
        ImportError ou RuntimeError.
-    2. Repli xhtml2pdf : pur Python, aucune dépendance système, donc le
-       téléchargement PDF fonctionne sous Windows sans installation manuelle.
+    2. Repli Chromium headless via Playwright : c'est exactement le même
+       moteur de rendu que l'aperçu HTML du navigateur, donc le PDF est
+       strictement identique à l'aperçu (CSS moderne, pagination propre).
+       Aucun GTK requis sous Windows — installation :
+           pip install -r requirements.txt
+           python -m playwright install chromium
 
-    Note de mise en page : xhtml2pdf ne gère que le CSS simple (tables,
-    titres, couleurs). Si la mise en page A4 se dégrade avec ce repli,
-    installer GTK3/Pango (ou utiliser Linux/macOS) pour réactiver WeasyPrint,
-    qui reste le moteur préféré quand il est disponible.
+    Note : xhtml2pdf a été retiré — limité au CSS 2.1, il tronquait les
+    documents conçus pour WeasyPrint/Chromium (démarrage mid-document,
+    fuite de CSS brut dans le texte).
+
+    Fréquence d'appel faible (téléchargements à la demande) : on lance et
+    ferme un navigateur Chromium par rendu plutôt que de maintenir un
+    process persistant — simplicité et absence de fuite de mémoire.
+    html_to_pdf est appelée via anyio.to_thread : l'API sync de Playwright
+    est correcte dans ce thread.
 
     Lève RuntimeError("Aucun moteur PDF disponible") si les deux moteurs
     sont indisponibles (cas géré en 503 par la route FastAPI).
@@ -232,20 +241,28 @@ def html_to_pdf(html: str) -> bytes:
         logger.info("PDF généré via WeasyPrint (%d octets)", len(pdf_bytes))
         return pdf_bytes
     except (OSError, ImportError, RuntimeError) as exc:
-        logger.warning("WeasyPrint indisponible (%s) — repli xhtml2pdf", exc)
-    from xhtml2pdf import pisa               # 100 % Python, aucun GTK requis
-    buf = io.BytesIO()
-    # encoding omis : html5lib lève TypeError si un encodage est passé avec
-    # une entrée str (unicode) ; le UTF-8 est détecté automatiquement.
+        logger.warning("WeasyPrint indisponible (%s) — repli Chromium (Playwright)", exc)
     try:
-        status = pisa.CreatePDF(io.StringIO(html), dest=buf)
-    except Exception as exc:  # repli cassé (dépendance absente/corrompue)
-        raise RuntimeError("Aucun moteur PDF disponible") from exc
-    if not status.err and buf.getvalue():
-        pdf_bytes = buf.getvalue()
-        logger.info("PDF généré via xhtml2pdf (%d octets)", len(pdf_bytes))
-        return pdf_bytes
-    raise RuntimeError("Aucun moteur PDF disponible")
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.set_content(html, wait_until="networkidle")
+                pdf = page.pdf(
+                    format="A4",
+                    print_background=True,
+                    margin={"top": "12mm", "bottom": "12mm",
+                            "left": "10mm", "right": "10mm"},
+                )
+            finally:
+                browser.close()
+        if pdf:
+            logger.info("PDF généré via Chromium/Playwright (%d octets)", len(pdf))
+            return pdf
+    except Exception as exc:
+        logger.error("Échec Playwright/Chromium : %s", exc)
+    raise RuntimeError("Aucun moteur PDF disponible (ni weasyprint ni chromium)")
 
 
 def generate_full_dossier(engine, company: Optional[dict] = None,

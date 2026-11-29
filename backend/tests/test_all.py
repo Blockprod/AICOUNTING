@@ -15,7 +15,9 @@ Exécution :  cd backend && python -m pytest tests/ -v
 
 from __future__ import annotations
 
+import io
 import logging
+import re
 import types
 from decimal import Decimal
 from unittest.mock import patch
@@ -403,6 +405,83 @@ class TestInpiDocuments:
         assert isinstance(pdf, bytes)
         assert pdf  # non vide
         assert pdf.startswith(b"%PDF")
+
+    # ------------------- RÉGRESSION ANTI-TRONCATURE -------------------
+    _CSS_LEAK_RE = re.compile(r"[.#][\w-]+\s*\{[^}]*\b[\w-]+\s*:", re.S)
+
+    @classmethod
+    def _pdf_visible_text(cls, pdf: bytes) -> str:
+        """Texte VISIBLE du PDF (rendu sur page), via pypdf.
+
+        Le contenu des balises <style> est stocké par Chromium dans une
+        annotation « /Text » (bulle d'information, invisible à l'impression)
+        rattachée aux pages : on n'extrait que le flux de contenu des pages
+        pour ne tester QUE le texte réellement rendu.
+        """
+        from pypdf import PdfReader
+        from pypdf.generic import ContentStream
+
+        reader = PdfReader(io.BytesIO(pdf))
+        chunks = []
+        for page in reader.pages:
+            text = ""
+            try:  # extraction robuste : flux de contenu uniquement (pas d'annotations)
+                stream = page.get_contents()
+                if stream is not None:
+                    text = ContentStream(stream, reader).get_text()
+            except Exception:
+                pass
+            if not text:
+                text = page.extract_text() or ""
+            chunks.append(text)
+        return "\n".join(chunks)
+
+    def test_pdf_non_tronques(self):
+        """Régression anti-troncature (bug xhtml2pdf, retiré du projet).
+
+        Chaque document PDF doit être COMPLET et identique à l'aperçu HTML :
+          - en-tête société présent (« MA SOCIETE ») ;
+          - titre du document présent ;
+          - fin de document présente (« Le Président » ou « Signature ») ;
+          - AUCUNE fuite de CSS brut dans le texte visible
+            (« .conf-block », « { text-align »).
+        Moteur : WeasyPrint si dispo, sinon Chromium/Playwright. Si aucun
+        moteur n'est installé -> skip (le 503 API est testé par ailleurs).
+        """
+        pytest.importorskip("pypdf", reason="pypdf requis pour extraire le texte PDF")
+        from app.services.inpi_documents import html_to_pdf
+
+        company = {**self.COMPANY, "name": "MA SOCIETE"}
+        documents = {
+            "bilan": (render_bilan(self.bilan, company, self.FY),
+                      ("BILAN",)),
+            "compte_resultat": (render_compte_resultat(self.cr, company, self.FY),
+                                ("COMPTE DE RÉSULTAT", "Compte de résultat")),
+            "pv_ag": (render_pv_ag(self.bilan, self.cr, company, self.FY),
+                      ("Première résolution",)),
+            "confidentialite": (render_confidentialite(company, self.FY),
+                                ("confidentialité",)),
+        }
+        for name, (html, title_variants) in documents.items():
+            try:
+                pdf = html_to_pdf(html)
+            except RuntimeError:
+                pytest.skip("aucun moteur PDF")
+            assert pdf.startswith(b"%PDF"), f"{name}: pas un PDF"
+            text = self._pdf_visible_text(pdf)
+            # En-tête complet présent (pas de démarrage mid-document)
+            assert "MA SOCIETE" in text, f"{name}: en-tête société absent (tronqué ?)"
+            # Titre du document
+            assert any(t in text for t in title_variants), \
+                f"{name}: titre {title_variants} absent (tronqué ?)"
+            # Fin du document (zone de signature)
+            assert ("Le Président" in text) or ("Signature" in text), \
+                f"{name}: fin de document absente (tronqué ?)"
+            # Aucune fuite de CSS brut dans le texte visible
+            assert ".conf-block" not in text, f"{name}: fuite CSS (.conf-block)"
+            assert "{ text-align" not in text, f"{name}: fuite CSS ({{ text-align)"
+            assert not self._CSS_LEAK_RE.search(text), \
+                f"{name}: sélecteur/règle CSS visible dans le texte"
 
 
 # ===================================================================

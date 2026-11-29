@@ -735,23 +735,24 @@ async def export_fec(
 # Documents INPI
 # ---------------------------------------------------------------------------
 async def _render_doc_pdf(html: str, basename: str) -> Response:
-    """P1 #8 : rendu PDF (WeasyPrint, repli xhtml2pdf) exécuté dans un thread.
+    """P1 #8 : rendu PDF (WeasyPrint, repli Chromium/Playwright) exécuté dans un thread.
 
     html_to_pdf gère le double moteur : l'OSError WeasyPrint (GTK3 absent,
-    typiquement sous Windows) ne remonte plus en 500 — xhtml2pdf prend le
-    relais. Seul RuntimeError("Aucun moteur PDF disponible") atteint ici :
-    réponse 503 explicite plutôt qu'une erreur interne.
+    typiquement sous Windows) ne remonte plus en 500 — Chromium (Playwright)
+    prend le relais avec le même rendu que l'aperçu navigateur. Seul
+    RuntimeError("Aucun moteur PDF disponible") atteint ici : réponse 503
+    explicite et actionnable plutôt qu'une erreur interne opaque.
     """
     try:
         pdf = await anyio.to_thread.run_sync(html_to_pdf, html)
-    except RuntimeError as exc:       # aucun moteur PDF (weasyprint ET xhtml2pdf absents)
+    except RuntimeError as exc:       # aucun moteur PDF (weasyprint ET chromium absents)
         logger.warning("PDF indisponible (%s)", exc)
         raise HTTPException(
             status_code=503,
             detail=(
-                "Export PDF temporairement indisponible : aucun moteur PDF "
-                "installé (WeasyPrint/xhtml2pdf). Utilisez le bouton "
-                "« Imprimer » du navigateur pour enregistrer en PDF."
+                "Moteur PDF indisponible : exécutez 'pip install -r requirements.txt' "
+                "puis 'python -m playwright install chromium' "
+                "(ou installez GTK3 pour WeasyPrint)."
             ),
         ) from exc
     except Exception:
