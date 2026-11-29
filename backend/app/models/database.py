@@ -9,6 +9,18 @@ Fonctionnement robuste en 2 niveaux :
     2. Sinon (dev sans codegen, CI), un fallback aiosqlite crée le même schéma
        en SQL brut — l'API reste fonctionnelle de bout en bout.
 
+⚠️ IDENTIFIANTS TOUJOURS QUOTÉS ("Transaction", "JournalEntry", …) :
+   TRANSACTION est un MOT RÉSERVÉ SQLite (`BEGIN TRANSACTION`). Sans guillemets
+   doubles, `CREATE TABLE Transaction …` lève « near "Transaction": syntax
+   error » et la persistance est silencieusement désactivée → écritures perdues
+   au redémarrage (inacceptable : conservation légale 10 ans, art. L.123-22
+   du Code de commerce). Tous les DDL/DML de ce module citent donc les tables
+   entre guillemets doubles.
+
+Montants : stockés en REAL pour rester miroir du schéma Prisma (Float), mais
+toujours convertis en chaînes Decimal canoniques ("123.45", ROUND_HALF_UP au
+centime) par load_entries() — jamais de float exposé au moteur comptable.
+
 Usage (FastAPI) :
     from app.models.database import init_db, close_db, get_db
     @app.on_event("startup")
@@ -21,6 +33,7 @@ import asyncio
 import logging
 import os
 import re
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Optional
 
@@ -53,8 +66,12 @@ def _sqlite_file(url: str) -> Path:
 # ---------------------------------------------------------------------------
 # Schéma SQL de secours (miroir exact de prisma/schema.prisma)
 # ---------------------------------------------------------------------------
+# ⚠️ TOUS les noms de tables sont entre guillemets doubles : "Transaction" est
+# un mot réservé SQLite (BEGIN TRANSACTION) — non quoté, le DDL échoue avec
+# « near "Transaction": syntax error ». Cohérence imposée sur toutes les
+# tables (Company, FiscalYear, JournalEntry, EntryLine, Account) + index + FK.
 SQL_SCHEMA = """
-CREATE TABLE IF NOT EXISTS Company (
+CREATE TABLE IF NOT EXISTS "Company" (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     legalForm TEXT NOT NULL DEFAULT 'SAS',
@@ -63,33 +80,16 @@ CREATE TABLE IF NOT EXISTS Company (
     createdAt TEXT NOT NULL DEFAULT (datetime('now')),
     updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE TABLE IF NOT EXISTS FiscalYear (
+CREATE TABLE IF NOT EXISTS "FiscalYear" (
     id TEXT PRIMARY KEY,
     label TEXT NOT NULL,
     startDate TEXT NOT NULL,
     endDate TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
-    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE
+    companyId TEXT NOT NULL REFERENCES "Company"(id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_fy ON FiscalYear(companyId, startDate, endDate);
-CREATE TABLE IF NOT EXISTS Transaction (
-    id TEXT PRIMARY KEY,
-    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE,
-    fiscalYearId TEXT REFERENCES FiscalYear(id),
-    date TEXT NOT NULL,
-    libelle TEXT NOT NULL,
-    debit REAL NOT NULL DEFAULT 0,
-    credit REAL NOT NULL DEFAULT 0,
-    amount REAL NOT NULL DEFAULT 0,
-    comptePcg TEXT, libelleCompte TEXT, confidence REAL, explication TEXT,
-    statut TEXT NOT NULL DEFAULT 'pending',
-    modeleUtilise TEXT,
-    importedAt TEXT NOT NULL DEFAULT (datetime('now')),
-    validatedAt TEXT, entryId TEXT REFERENCES JournalEntry(id)
-);
-CREATE INDEX IF NOT EXISTS ix_tx_company ON Transaction(companyId, date);
-CREATE INDEX IF NOT EXISTS ix_tx_statut ON Transaction(statut);
-CREATE TABLE IF NOT EXISTS JournalEntry (
+CREATE UNIQUE INDEX IF NOT EXISTS ux_fy ON "FiscalYear"(companyId, startDate, endDate);
+CREATE TABLE IF NOT EXISTS "JournalEntry" (
     id TEXT PRIMARY KEY,
     numero INTEGER NOT NULL,
     journalCode TEXT NOT NULL DEFAULT 'AC',
@@ -99,32 +99,60 @@ CREATE TABLE IF NOT EXISTS JournalEntry (
     totalDebit REAL NOT NULL,
     totalCredit REAL NOT NULL,
     balanced INTEGER NOT NULL DEFAULT 1,
-    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE,
-    fiscalYearId TEXT REFERENCES FiscalYear(id),
+    companyId TEXT NOT NULL REFERENCES "Company"(id) ON DELETE CASCADE,
+    fiscalYearId TEXT REFERENCES "FiscalYear"(id),
     createdAt TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_entry ON JournalEntry(companyId, journalCode, numero);
-CREATE TABLE IF NOT EXISTS EntryLine (
+CREATE UNIQUE INDEX IF NOT EXISTS ux_entry ON "JournalEntry"(companyId, journalCode, numero);
+CREATE TABLE IF NOT EXISTS "EntryLine" (
     id TEXT PRIMARY KEY,
-    entryId TEXT NOT NULL REFERENCES JournalEntry(id) ON DELETE CASCADE,
+    entryId TEXT NOT NULL REFERENCES "JournalEntry"(id) ON DELETE CASCADE,
     compte TEXT NOT NULL,
     libelle TEXT NOT NULL,
     sens TEXT NOT NULL CHECK (sens IN ('D','C')),
     montant REAL NOT NULL CHECK (montant >= 0)
 );
-CREATE INDEX IF NOT EXISTS ix_line_entry ON EntryLine(entryId);
-CREATE INDEX IF NOT EXISTS ix_line_compte ON EntryLine(compte);
-CREATE TABLE IF NOT EXISTS Account (
+CREATE INDEX IF NOT EXISTS ix_line_entry ON "EntryLine"(entryId);
+CREATE INDEX IF NOT EXISTS ix_line_compte ON "EntryLine"(compte);
+CREATE TABLE IF NOT EXISTS "Transaction" (
     id TEXT PRIMARY KEY,
-    companyId TEXT NOT NULL REFERENCES Company(id) ON DELETE CASCADE,
+    companyId TEXT NOT NULL REFERENCES "Company"(id) ON DELETE CASCADE,
+    fiscalYearId TEXT REFERENCES "FiscalYear"(id),
+    date TEXT NOT NULL,
+    libelle TEXT NOT NULL,
+    debit REAL NOT NULL DEFAULT 0,
+    credit REAL NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0,
+    comptePcg TEXT, libelleCompte TEXT, confidence REAL, explication TEXT,
+    statut TEXT NOT NULL DEFAULT 'pending',
+    modeleUtilise TEXT,
+    importedAt TEXT NOT NULL DEFAULT (datetime('now')),
+    validatedAt TEXT, entryId TEXT REFERENCES "JournalEntry"(id)
+);
+CREATE INDEX IF NOT EXISTS ix_tx_company ON "Transaction"(companyId, date);
+CREATE INDEX IF NOT EXISTS ix_tx_statut ON "Transaction"(statut);
+CREATE TABLE IF NOT EXISTS "Account" (
+    id TEXT PRIMARY KEY,
+    companyId TEXT NOT NULL REFERENCES "Company"(id) ON DELETE CASCADE,
     number TEXT NOT NULL,
     label TEXT NOT NULL,
     pcgClass INTEGER NOT NULL,
     nature TEXT NOT NULL DEFAULT 'charge',
     isActive INTEGER NOT NULL DEFAULT 1
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_account ON Account(companyId, number);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_account ON "Account"(companyId, number);
 """
+
+
+def _dec(value: Any) -> str:
+    """Montant SQLite (REAL/int/str/None) -> chaîne Decimal canonique "123.45".
+
+    Conversion via Decimal(str(v)) puis quantize ROUND_HALF_UP au centime :
+    jamais de float exposé au moteur comptable (précision légale).
+    """
+    if value is None or value == "":
+        return "0.00"
+    return str(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 class DatabaseService:
@@ -212,20 +240,20 @@ class DatabaseService:
         await self._aiosqlite.commit()
 
     # ------------------------------------------------------------------
-    # Opérations métier
+    # Opérations métier (identifiants de tables TOUJOURS quotés "...")
     # ------------------------------------------------------------------
     async def upsert_company(self, data: dict) -> dict:
         """Crée/retourne la société par nom."""
         existing = await self.fetch_all(
-            "SELECT * FROM Company WHERE name = ?", (data["name"],)
+            'SELECT * FROM "Company" WHERE name = ?', (data["name"],)
         )
         if existing:
             return existing[0]
         import uuid
         cid = data.get("id") or uuid.uuid4().hex
         await self.execute(
-            """INSERT INTO Company (id,name,legalForm,capital,address,city,rcs,siret,vatNumber,manager)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            '''INSERT INTO "Company" (id,name,legalForm,capital,address,city,rcs,siret,vatNumber,manager)
+               VALUES (?,?,?,?,?,?,?,?,?,?)''',
             (cid, data["name"], data.get("legal_form", "SAS"), float(data.get("capital", 0)),
              data.get("address"), data.get("city"), data.get("rcs"), data.get("siret"),
              data.get("vat_number"), data.get("manager")),
@@ -239,10 +267,10 @@ class DatabaseService:
         n = 0
         for t in transactions:
             await self.execute(
-                """INSERT OR REPLACE INTO Transaction
+                '''INSERT OR REPLACE INTO "Transaction"
                    (id,companyId,date,libelle,debit,credit,amount,comptePcg,
                     libelleCompte,confidence,explication,statut,modeleUtilise)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (uuid.uuid4().hex, company_id, str(t.get("date")), str(t.get("libelle", ""))[:500],
                  float(t.get("debit", 0)), float(t.get("credit", 0)), float(t.get("montant", 0)),
                  t.get("compte_pcg"), t.get("libelle_compte"), t.get("confidence"),
@@ -252,16 +280,83 @@ class DatabaseService:
         logger.info("%d transaction(s) persistée(s) (company=%s)", n, company_id)
         return n
 
+    async def save_journal_entries(self, entries: list, company_id: str = "default") -> int:
+        """Persiste les écritures du moteur (JournalEntry + EntryLine).
+
+        Idempotent (INSERT OR REPLACE) : peut être rappelé à chaque validation.
+        `entries` : objets JournalEntry du moteur comptable (attributs numero,
+        date, piece, libelle, lines[l.compte,libelle,montant Decimal,sens]).
+        Retourne le nombre d'écritures écrites.
+        """
+        for e in entries:
+            await self.execute(
+                '''INSERT OR REPLACE INTO "JournalEntry"
+                   (id,numero,journalCode,date,piece,libelle,totalDebit,totalCredit,
+                    balanced,companyId)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                (f"JE-{company_id}-{e.numero}", int(e.numero), "AC",
+                 str(e.date), str(e.piece), str(e.libelle)[:500],
+                 float(e.total_debit), float(e.total_credit),
+                 1 if e.is_balanced() else 0, company_id),
+            )
+            for i, l in enumerate(e.lines):
+                await self.execute(
+                    '''INSERT OR REPLACE INTO "EntryLine" (id,entryId,compte,libelle,sens,montant)
+                       VALUES (?,?,?,?,?,?)''',
+                    (f"EL-{company_id}-{e.numero}-{i}", f"JE-{company_id}-{e.numero}",
+                     str(l.compte), str(l.libelle)[:500], str(l.sens), float(l.montant)),
+                )
+        logger.info("%d écriture(s) du journal persistée(s) (company=%s)",
+                    len(entries), company_id)
+        return len(entries)
+
+    async def load_entries(self) -> list[dict]:
+        """Charge TOUTES les écritures avec leurs lignes pour réhydrater le moteur.
+
+        Retourne une liste de dicts :
+            {numero, date, piece, libelle, total_debit, total_credit,
+             lines: [{compte, libelle, sens, montant}, ...]}
+        Les montants sont des chaînes Decimal canoniques ("123.45") — jamais
+        de float — et les dates des chaînes ISO (YYYY-MM-DD).
+        """
+        entries = await self.fetch_all(
+            'SELECT * FROM "JournalEntry" ORDER BY numero, id')
+        if not entries:
+            return []
+        lines = await self.fetch_all(
+            'SELECT * FROM "EntryLine" ORDER BY entryId, id')
+        by_entry: dict[str, list[dict]] = {}
+        for l in lines:
+            by_entry.setdefault(l["entryId"], []).append({
+                "compte": str(l["compte"]),
+                "libelle": str(l["libelle"] or ""),
+                "sens": str(l["sens"]),
+                "montant": _dec(l["montant"]),
+            })
+        out: list[dict] = []
+        for e in entries:
+            out.append({
+                "numero": int(e["numero"]),
+                "date": str(e["date"])[:10],          # ISO YYYY-MM-DD
+                "piece": str(e["piece"]),
+                "libelle": str(e["libelle"]),
+                "total_debit": _dec(e["totalDebit"]),
+                "total_credit": _dec(e["totalCredit"]),
+                "lines": by_entry.get(e["id"], []),
+            })
+        logger.info("%d écriture(s) chargée(s) depuis la base", len(out))
+        return out
+
     async def validate_transaction(self, tx_id: str, compte_pcg: Optional[str] = None) -> bool:
         """Marque une transaction comme validée (manuellement ou auto)."""
-        rows = await self.fetch_all("SELECT * FROM Transaction WHERE id = ?", (tx_id,))
+        rows = await self.fetch_all('SELECT * FROM "Transaction" WHERE id = ?', (tx_id,))
         if not rows:
             return False
         compte = compte_pcg or rows[0].get("comptePcg")
         await self.execute(
-            """UPDATE Transaction
+            '''UPDATE "Transaction"
                SET statut='validated', validatedAt=datetime('now'), comptePcg=?
-               WHERE id=?""",
+               WHERE id=?''',
             (compte, tx_id),
         )
         return True
@@ -269,11 +364,11 @@ class DatabaseService:
     async def list_transactions(self, company_id: str, statut: Optional[str] = None) -> list[dict]:
         if statut:
             return await self.fetch_all(
-                "SELECT * FROM Transaction WHERE companyId=? AND statut=? ORDER BY date",
+                'SELECT * FROM "Transaction" WHERE companyId=? AND statut=? ORDER BY date',
                 (company_id, statut),
             )
         return await self.fetch_all(
-            "SELECT * FROM Transaction WHERE companyId=? ORDER BY date", (company_id,)
+            'SELECT * FROM "Transaction" WHERE companyId=? ORDER BY date', (company_id,)
         )
 
     async def health(self) -> dict:
