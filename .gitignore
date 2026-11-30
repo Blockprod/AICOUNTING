@@ -1,7 +1,4 @@
 __pycache__/
 *.pyc
-*.db
-*.sqlite3
 venv/
-.venv/
-**/site-packages/
+*.db

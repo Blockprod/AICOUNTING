@@ -1,58 +1,54 @@
 {% extends "_base.html" %}
-{# AICCOUNTING — BILAN au format « CARTES » (modèle cible du propriétaire)
+{# AICCOUNTING — BILAN au format PREMIUM (charte cible des PDF de référence)
 
-   - Deux tableaux .card : bandeau bleu marine centré (« BILAN ACTIF » /
-     « BILAN PASSIF »), en-têtes de colonnes bleu clair #b8cce4 uppercase petits,
-     catégories en colonne latérale bleu marine texte BLANC VERTICAL
-     (writing-mode: vertical-rl + rotate(180deg)),
-     sections .sect bleu marine gras uppercase 9.5pt, sous-postes .item 9pt #4a6785
-     indentés, totaux .total gras avec filet 2px #1e3a8a, bordures fines #d9e2ec,
-     fond blanc, AUCUN zebra, montants alignés à droite 9pt.
+   Structure exacte du modèle :
+     - .doc-header petites capitales « ÉTATS FINANCIERS · EXERCICE CLOS LE JJ/AA/MM »
+     - h1 « Bilan » 28pt centré
+     - h2 « I Bilan — Actif » puis tableau Brut / Amort. et Prov. / Net
+     - h2 « II Bilan — Passif » puis tableau Net
+     - Encadré résultat net (.result-box, rouge si perte / vert si bénéfice)
+     - Bloc équilibre « ✔ Bilan équilibré (Actif = Passif) »
+     - Signatures 2 colonnes (Président / Expert-Comptable)
    - En-tête brandé = _brand_header.html (.flow-brand, écran uniquement ; masqué
-     en print → le PDF n'a que le headerTemplate Chromium logo + nom).
+     en print → le PDF n'a que le headerTemplate/footerTemplate Chromium).
    - AUCUN pied de page in-flow (la pagination est portée par footerTemplate).
-   - Règle : seules les catégories/sections/sous-postes NON VIDES sont affichées ;
-     TOTAL ACTIF et TOTAL PASSIF sont toujours affichés (obligatoires).
-   - Le moteur fournit des postes agrégés (libellés PCG) : ils sont classés ici
-     dans le plan du modèle (actif immobilisé / circulant / régularisation ;
-     capitaux propres / provisions / dettes).
+   - Règle : seuls les postes NON VIDES sont affichés ; TOTAL ACTIF et TOTAL
+     PASSIF sont toujours affichés (obligatoires).
 #}
 {% block title %}Bilan{% endblock %}
 {% block brand_header %}{% include "_brand_header.html" %}{% endblock %}
 {% block extra_style %}
-  /* ---------- Style « cartes » ---------- */
-  table.card { width: 100%; border-collapse: collapse; border: 1px solid #d9e2ec;
-               margin: 0 0 20px 0; font-size: 9pt; background: #ffffff; }
-  table.card td, table.card th { border: 1px solid #d9e2ec; }
-  th.band { background: #1e3a8a; color: #ffffff; text-align: center; font-weight: 700;
-            font-size: 13pt; padding: 10px; text-transform: uppercase;
-            border-color: #1e3a8a; }
-  tr.colhead th { background: #b8cce4; color: #1e3a8a; font-weight: 700; font-size: 8pt;
-                  text-transform: uppercase; padding: 8px; text-align: left; }
-  tr.colhead th.num { text-align: right; }
-  td.cat { background: #1e3a8a; color: #ffffff; writing-mode: vertical-rl;
-           transform: rotate(180deg); font-weight: 700; font-size: 8.5pt;
-           text-transform: uppercase; padding: 6px; text-align: center;
-           vertical-align: middle; border-color: #1e3a8a; }
-  td.sect { font-weight: 700; font-size: 9.5pt; color: #1e3a8a; text-transform: uppercase;
-            padding: 8px; background: #ffffff; }
-  td.item { font-weight: 400; font-size: 9pt; color: #4a6785;
-            padding: 6px 8px 6px 14px; background: #ffffff; }
-  td.money { text-align: right; font-size: 9pt; font-weight: 400; white-space: nowrap; }
-  td.moneyb { text-align: right; font-size: 9pt; font-weight: 400; white-space: nowrap; }
-  tr.total td { font-weight: 700; font-size: 9.5pt; color: #1e3a8a; background: #ffffff;
-                border-top: 2px solid #1e3a8a; padding: 8px; }
-  .balance-ok { text-align: center; font-size: 10.5pt; font-weight: 700; color: #065f46; }
-  .balance-ko { text-align: center; font-size: 10.5pt; font-weight: 700; color: #991b1b; }
+  table.premium td.item { color: #4a5568; }
+  .fy-line { text-align: center; font-size: 10pt; color: #718096; margin: -24px 0 28px 0; }
 {% endblock %}
 
-{# ================= Préparation des données (moteur -> plan « cartes ») ============ #}
+{# ================= Préparation des données (moteur -> plan premium) ======== #}
 {% set _b    = bilan if bilan else {} %}
 {% set _rows = _b.get('actif') or [] %}
 {% set _prow = _b.get('passif') or [] %}
 {% set _zero = '0.00' %}
+{% set _fy   = fiscal_year if fiscal_year else {} %}
 
-{#--- ACTIF : répartition en 3 catégories ---#}
+{#--- Formatage FR des montants : "1 234,56" (nombres intacts pour pypdf/tests) ---#}
+{% macro eur(v) -%}
+  {%- set s = (v | string | trim | replace(',', '.')) -%}
+  {%- set digits = s.lstrip('+-').replace('.', '') -%}
+  {%- if (digits | length == 0) or not (s[0] in '0123456789-+') -%}
+    {{ v }}
+  {%- else -%}
+    {%- set neg = s.startswith('-') -%}
+    {%- set d = (s.lstrip('+-') | float(0.0)) | round(2) -%}
+    {%- set txt = '{:,.2f}'.format(d) -%}
+    {{ ('-' if neg else '') + txt.replace('.', ',').replace(',', ' ') }}
+  {%- endif -%}
+{%- endmacro %}
+
+{#--- Fin d'exercice (date ou chaîne) ---#}
+{% set _fy_end_raw = _fy.get('end_date', '') or '' %}
+{% set _fy_end = _fy_end_raw if _fy_end_raw is string else (_fy_end_raw | string) %}
+{% set _fy_end_display = _fy_end[8:10] ~ '/' ~ _fy_end[5:7] ~ '/' ~ _fy_end[0:4] if (_fy_end | length >= 10 and _fy_end[4] == '-') else _fy_end %}
+
+{#--- ACTIF : répartition immobilisations / circulant / régularisation ---#}
 {% set _immob = [] %}{% set _circ = [] %}{% set _regu = [] %}
 {% for r in _rows %}
   {% set lab = (r.poste | string | lower) %}
@@ -71,7 +67,7 @@
 {% set _circ_sum  = _circ  | map(attribute='net') | map('float', 0.0) | sum %}
 {% set _regu_sum  = _regu  | map(attribute='net') | map('float', 0.0) | sum %}
 
-{#--- PASSIF : répartition en 3 catégories ---#}
+{#--- PASSIF : capitaux propres / provisions / dettes ---#}
 {% set _cpr = [] %}{% set _prv = [] %}{% set _det = [] %}
 {% for r in _prow %}
   {% set lab = (r.poste | string | lower) %}
@@ -90,125 +86,102 @@
 {% set _det_sum = _det | map(attribute='montant') | map('float', 0.0) | sum %}
 
 {% block content %}
-{# ==================== TABLEAU 1 — BILAN ACTIF ==================== #}
-<table class="card">
-  <tr><th colspan="5" class="band">BILAN ACTIF</th></tr>
-  <tr class="colhead">
-    <th style="width:26px;">Catégorie</th>
-    <th>Poste</th>
-    <th class="num">Brut (€)</th>
-    <th class="num">Amort. et prov. (€)</th>
-    <th class="num">Net (€)</th>
-  </tr>
+<div class="doc-header">ÉTATS FINANCIERS · EXERCICE CLOS LE {{ _fy_end_display }}</div>
+<h1>Bilan</h1>
 
-  {% if _immob %}
-  <tr>
-    <td class="cat" rowspan="{{ (_immob | length) + 1 }}">Actif immobilisé</td>
-    <td class="sect">Immobilisations</td>
-    <td class="moneyb"></td>
-    <td class="money"></td>
-    <td class="money">{{ '%.2f' | format(_immob_sum) }}</td>
-  </tr>
-    {% for r in _immob %}
+{# ==================== I — BILAN ACTIF ==================== #}
+<h2>I Bilan — Actif</h2>
+<table>
+  <thead>
     <tr>
-      <td class="item">{{ r.poste }}</td>
-      <td class="moneyb">{{ r.brut }}</td>
-      <td class="money">{{ r.amort if r.amort else '' }}</td>
-      <td class="money">{{ r.net }}</td>
+      <th>Poste</th>
+      <th class="numeric">Brut</th>
+      <th class="numeric">Amort. et Prov.</th>
+      <th class="numeric">Net</th>
     </tr>
-    {% endfor %}
-  {% endif %}
+  </thead>
+  <tbody>
+    {% if _immob %}
+    <tr><td colspan="4" style="font-weight:700; color:#2d3748; background:#fafbfc;">Actif immobilisé</td></tr>
+      {% for r in _immob %}
+      <tr>
+        <td class="item">{{ r.poste }}</td>
+        <td class="numeric">{{ eur(r.brut) }}</td>
+        <td class="numeric">{{ eur(r.amort) if r.amort else '' }}</td>
+        <td class="numeric">{{ eur(r.net) }}</td>
+      </tr>
+      {% endfor %}
+    {% endif %}
 
-  {% if _circ %}
-  <tr>
-    <td class="cat" rowspan="{{ (_circ | length) + 1 }}">Actif circulant</td>
-    <td class="sect">Stocks, créances et disponibilités</td>
-    <td class="moneyb"></td>
-    <td class="money"></td>
-    <td class="money">{{ '%.2f' | format(_circ_sum) }}</td>
-  </tr>
-    {% for r in _circ %}
-    <tr>
-      <td class="item">{{ r.poste }}</td>
-      <td class="moneyb">{{ r.brut }}</td>
-      <td class="money">{{ r.amort if r.amort else '' }}</td>
-      <td class="money">{{ r.net }}</td>
+    {% if _circ %}
+    <tr><td colspan="4" style="font-weight:700; color:#2d3748; background:#fafbfc;">Actif circulant — stocks, créances, disponibilités</td></tr>
+      {% for r in _circ %}
+      <tr>
+        <td class="item">{{ r.poste }}</td>
+        <td class="numeric">{{ eur(r.brut) }}</td>
+        <td class="numeric">{{ eur(r.amort) if r.amort else '' }}</td>
+        <td class="numeric">{{ eur(r.net) }}</td>
+      </tr>
+      {% endfor %}
+    {% endif %}
+
+    {% if _regu %}
+    <tr><td colspan="4" style="font-weight:700; color:#2d3748; background:#fafbfc;">Comptes de régularisation</td></tr>
+      {% for r in _regu %}
+      <tr>
+        <td class="item">{{ r.poste }}</td>
+        <td class="numeric">{{ eur(r.brut) }}</td>
+        <td class="numeric">{{ eur(r.amort) if r.amort else '' }}</td>
+        <td class="numeric">{{ eur(r.net) }}</td>
+      </tr>
+      {% endfor %}
+    {% endif %}
+
+    <tr class="total">
+      <td>Total actif</td>
+      <td class="numeric"></td>
+      <td class="numeric"></td>
+      <td class="numeric">{{ eur(_b.get('total_actif', _zero)) }} €</td>
     </tr>
-    {% endfor %}
-  {% endif %}
-
-  {% if _regu %}
-  <tr>
-    <td class="cat" rowspan="{{ (_regu | length) + 1 }}">Comptes de régularisation</td>
-    <td class="sect">Charges constatées d'avance</td>
-    <td class="moneyb"></td>
-    <td class="money"></td>
-    <td class="money">{{ '%.2f' | format(_regu_sum) }}</td>
-  </tr>
-    {% for r in _regu %}
-    <tr>
-      <td class="item">{{ r.poste }}</td>
-      <td class="moneyb">{{ r.brut }}</td>
-      <td class="money">{{ r.amort if r.amort else '' }}</td>
-      <td class="money">{{ r.net }}</td>
-    </tr>
-    {% endfor %}
-  {% endif %}
-
-  <tr class="total">
-    <td colspan="2">TOTAL ACTIF</td>
-    <td class="moneyb"></td>
-    <td class="money"></td>
-    <td class="money">{{ _b.get('total_actif', _zero) }}</td>
-  </tr>
+  </tbody>
 </table>
 
-{# ==================== TABLEAU 2 — BILAN PASSIF ==================== #}
-<table class="card">
-  <tr><th colspan="3" class="band">BILAN PASSIF</th></tr>
-  <tr class="colhead">
-    <th style="width:26px;">Catégorie</th>
-    <th>Poste</th>
-    <th class="num">Net (€)</th>
-  </tr>
+{# ==================== II — BILAN PASSIF ==================== #}
+<h2>II Bilan — Passif</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Poste</th>
+      <th class="numeric">Net</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% if _cpr %}
+    <tr><td colspan="2" style="font-weight:700; color:#2d3748; background:#fafbfc;">Capitaux propres</td></tr>
+      {% for r in _cpr %}
+      <tr><td class="item">{{ r.poste }}</td><td class="numeric">{{ eur(r.montant) }} €</td></tr>
+      {% endfor %}
+    {% endif %}
 
-  {% if _cpr %}
-  <tr>
-    <td class="cat" rowspan="{{ (_cpr | length) + 1 }}">Capitaux propres</td>
-    <td class="sect">Capitaux propres</td>
-    <td class="money">{{ '%.2f' | format(_cpr_sum) }}</td>
-  </tr>
-    {% for r in _cpr %}
-    <tr><td class="item">{{ r.poste }}</td><td class="money">{{ r.montant }}</td></tr>
-    {% endfor %}
-  {% endif %}
+    {% if _prv %}
+    <tr><td colspan="2" style="font-weight:700; color:#2d3748; background:#fafbfc;">Provisions</td></tr>
+      {% for r in _prv %}
+      <tr><td class="item">{{ r.poste }}</td><td class="numeric">{{ eur(r.montant) }} €</td></tr>
+      {% endfor %}
+    {% endif %}
 
-  {% if _prv %}
-  <tr>
-    <td class="cat" rowspan="{{ (_prv | length) + 1 }}">Provisions</td>
-    <td class="sect">Provisions</td>
-    <td class="money">{{ '%.2f' | format(_prv_sum) }}</td>
-  </tr>
-    {% for r in _prv %}
-    <tr><td class="item">{{ r.poste }}</td><td class="money">{{ r.montant }}</td></tr>
-    {% endfor %}
-  {% endif %}
+    {% if _det %}
+    <tr><td colspan="2" style="font-weight:700; color:#2d3748; background:#fafbfc;">Dettes</td></tr>
+      {% for r in _det %}
+      <tr><td class="item">{{ r.poste }}</td><td class="numeric">{{ eur(r.montant) }} €</td></tr>
+      {% endfor %}
+    {% endif %}
 
-  {% if _det %}
-  <tr>
-    <td class="cat" rowspan="{{ (_det | length) + 1 }}">Dettes</td>
-    <td class="sect">Dettes</td>
-    <td class="money">{{ '%.2f' | format(_det_sum) }}</td>
-  </tr>
-    {% for r in _det %}
-    <tr><td class="item">{{ r.poste }}</td><td class="money">{{ r.montant }}</td></tr>
-    {% endfor %}
-  {% endif %}
-
-  <tr class="total">
-    <td colspan="2">TOTAL PASSIF</td>
-    <td class="money">{{ _b.get('total_passif', _zero) }}</td>
-  </tr>
+    <tr class="total">
+      <td>Total passif</td>
+      <td class="numeric">{{ eur(_b.get('total_passif', _zero)) }} €</td>
+    </tr>
+  </tbody>
 </table>
 
 {# ---------------- RÉSULTAT NET MIS EN VALEUR ---------------- #}
@@ -217,20 +190,24 @@
 {% set _rn_ok = (_rn_raw | length > 0) and (_rn_digits | length > 0) and (_rn_raw[0] in '0123456789-+') %}
 {% set _rn = (_rn_raw | float) if _rn_ok else 0 %}
 <div class="result-box {{ 'result-positive' if _rn >= 0 else 'result-negative' }}">
-  <div style="font-size:11pt; font-weight:700; text-transform:uppercase; margin-bottom:6px;">
-    Résultat net de l'exercice {{ '— Bénéfice' if _rn >= 0 else '— Perte' }}
-  </div>
-  <div>{{ _b.get('resultat_net', _zero) }} €</div>
+  <div class="label">Résultat net de l'exercice {{ '— Bénéfice' if _rn >= 0 else '— Perte' }}</div>
+  <div class="amount">{{ eur(_b.get('resultat_net', _zero)) }} €</div>
 </div>
 
-<p class="{{ 'balance-ok' if _b.get('equilibre') else 'balance-ko' }}">
+<p class="{{ 'balance-check' if _b.get('equilibre') else 'balance-alert' }}">
   {% if _b.get('equilibre') %}✔ Bilan équilibré (Actif = Passif)
   {% else %}⚠ Déséquilibre — écritures d'inventaire à valider{% endif %}
 </p>
 
-{# ---------------- SIGNATURES (2 colonnes, Arial 700) ---------------- #}
-<div class="signature-zone">
-  <div class="signature-box"><div class="line">Le Président / La Direction</div></div>
-  <div class="signature-box"><div class="line">L'Expert-Comptable</div></div>
+{# ---------------- SIGNATURES ---------------- #}
+<div class="signatures">
+  <div class="signature-block">
+    <div class="title">Le Président / La Direction</div>
+    <div class="line">Signature</div>
+  </div>
+  <div class="signature-block">
+    <div class="title">L'Expert-Comptable</div>
+    <div class="line">Signature</div>
+  </div>
 </div>
 {% endblock %}
