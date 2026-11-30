@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -122,7 +123,9 @@ def render_pv_ag(bilan: dict, cr: dict, company: Optional[dict] = None,
         val = resolutions.get(i) or resolutions.get(str(i))
         if val:
             from markupsafe import Markup
-            ctx[key] = Markup(val)
+            from app.services.html_sanitizer import sanitize_llm_html
+            # Défense en profondeur (S3.2) : jamais de HTML non filtré en |safe.
+            ctx[key] = Markup(sanitize_llm_html(val))
 
     # Extraction des données financières (structure réelle : clés directes du dict bilan)
     resultat_net = "0.00"
@@ -198,7 +201,8 @@ def render_confidentialite(company: Optional[dict] = None,
     ctx = _base_context(company or {}, fiscal_year or {})
     if llm_html:
         from markupsafe import Markup
-        ctx["confidentiality_html"] = Markup(llm_html)
+        from app.services.html_sanitizer import sanitize_llm_html
+        ctx["confidentiality_html"] = Markup(sanitize_llm_html(llm_html))
     html = get_jinja_env().get_template("confidentialite.html").render(**ctx)
     logger.info("Document 'confidentialite.html' rendu (%d octets)", len(html))
     return html
@@ -274,7 +278,9 @@ def build_brand(company: Optional[dict],
     logo_ok = logo.startswith("data:image/") and len(logo) <= 1_500_000
 
     # --- headerTemplate Chromium : LOGO + NOM, RIEN D'AUTRE, styles INLINE ---
-    img_html = (f'<img src="{logo}" alt="" style="height:26px;width:auto;'
+    # Logo échappé (S3.2) : une data URI contenant « " » ne peut plus sortir
+    # de l'attribut src pour injecter un attribut (onerror=…).
+    img_html = (f'<img src="{_esc(logo)}" alt="" style="height:26px;width:auto;'
                 f'display:block;margin-right:10px;vertical-align:middle;'
                 f'background:#ffffff;" />'
                 if logo_ok else "")
@@ -414,8 +420,17 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
         with sync_playwright() as p:
             browser = p.chromium.launch()
             try:
-                page = browser.new_page()
-                page.set_content(html, wait_until="networkidle")
+                # Durcissement (S3.2) : les documents n'ont besoin ni de
+                # JavaScript ni de réseau (aucune ressource externe dans les
+                # templates ; le logo est une data URI). Un HTML injecté ne peut
+                # donc ni s'exécuter ni contacter une adresse interne.
+                context = browser.new_context(java_script_enabled=False)
+                context.route(
+                    re.compile(r"^(https?|wss?|ftp|file):", re.IGNORECASE),
+                    lambda route: route.abort(),
+                )
+                page = context.new_page()
+                page.set_content(html, wait_until="load")
                 pdf = page.pdf(
                     format="A4",
                     print_background=True,

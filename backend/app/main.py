@@ -17,7 +17,9 @@ Endpoints :
     GET  /api/v1/documents/export-pdf     -> Dossier complet en PDF
 
 Exécution :
-    uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+    uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+    (application locale : n'écouter sur le réseau, ex. 0.0.0.0, qu'avec
+    AICOUNTING_API_TOKEN défini — décision D15)
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import os
 import re
 import secrets
 import unicodedata
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -84,7 +87,19 @@ from app.models.database import init_db, close_db, get_db          # noqa: E402
 # ---------------------------------------------------------------------------
 # Application FastAPI
 # ---------------------------------------------------------------------------
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Cycle de vie (remplace les on_event dépréciés) : _startup / _shutdown
+    sont définies plus bas et résolues à l'exécution."""
+    await _startup()
+    try:
+        yield
+    finally:
+        await _shutdown()
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="AICOUNTING API",
     description=(
         "Comptabilité automatisée pour société française — classification "
@@ -173,8 +188,23 @@ async def auth_middleware(request: Request, call_next):
 # ---------------------------------------------------------------------------
 # Cycle de vie : base Prisma/SQLite au startup + réhydratation du moteur
 # ---------------------------------------------------------------------------
-@app.on_event("startup")
+def _company_row_to_info(row: dict) -> dict:
+    """Ligne "Company" (base) -> dict au format CompanyInfo (clés présentes
+    uniquement : les valeurs par défaut des documents s'appliquent au reste).
+    Le logo n'est pas stocké en base : il n'est pas restauré."""
+    mapping = {
+        "name": "name", "legal_form": "legalForm", "address": "address",
+        "city": "city", "rcs": "rcs", "siret": "siret",
+        "vat_number": "vatNumber", "manager": "manager",
+    }
+    info = {k: row[col] for k, col in mapping.items() if row.get(col) not in (None, "")}
+    if row.get("capital") is not None:
+        info["capital"] = f"{Decimal(str(row['capital'])):.2f}"
+    return info
+
+
 async def _startup() -> None:
+    global _company_info
     try:
         await init_db()
     except Exception as exc:  # jamais bloquant au démarrage
@@ -182,8 +212,19 @@ async def _startup() -> None:
         return
     # Réhydratation du moteur comptable depuis la base (conservation légale
     # des écritures, art. L.123-22 C. com.) — jamais bloquante non plus.
+    # Mono-société (D13) : on restaure la société active et SEULEMENT son
+    # journal (sinon les écritures d'autres sociétés seraient chargées).
     try:
-        rows = await get_db().load_entries()
+        company = await get_db().get_active_company()
+        if company is not None:
+            _company_info = _company_row_to_info(company)
+            n_companies = await get_db().count_companies()
+            if n_companies > 1:
+                logger.warning(
+                    "%d sociétés en base : seule la société active « %s » est chargée "
+                    "(base peut-être dupliquée par une version antérieure — décision D17)",
+                    n_companies, company.get("name"))
+        rows = await get_db().load_entries(company["id"] if company else None)
         if rows:
             n = get_engine().hydrate(rows)
             logger.info("Engine réhydraté : %d écriture(s) depuis la base", n)
@@ -191,7 +232,6 @@ async def _startup() -> None:
         logger.error("Réhydratation du moteur échouée : %s — mode mémoire uniquement", exc)
 
 
-@app.on_event("shutdown")
 async def _shutdown() -> None:
     try:
         await close_db()
@@ -234,27 +274,62 @@ def _normalize_header(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name)
 
 
-def _parse_amount(value: Any) -> float:
-    """Convertit un montant 'français' ("1 234,56", "-1.234,56 €", "(12,30)") en float."""
+AMBIGUOUS_SEPARATOR = (
+    "séparateur ambigu (décimales ou milliers ?) — lu comme séparateur décimal"
+)
+UNREADABLE_AMOUNT = "montant illisible — lu comme 0"
+
+
+def _parse_amount_detail(value: Any) -> tuple[float, Optional[str]]:
+    """Convertit un montant ("1 234,56", "1,234.56", "-1.234,56 €", "(12,30)")
+    en float et retourne aussi un avertissement éventuel (None si aucun).
+
+    Règles :
+      - « . » ET « , » présents : le DERNIER est le séparateur décimal ;
+      - un seul type de séparateur répété (« 1.234.567 ») : milliers ;
+      - un seul séparateur suivi d'exactement 3 chiffres (« 1.234 », « 1,234 »)
+        est ambigu : lu comme décimal (comportement historique) + avertissement ;
+      - valeur illisible : 0.0 + avertissement (jamais d'erreur silencieuse).
+    """
     if value is None or (isinstance(value, float) and pd.isna(value)):
-        return 0.0
+        return 0.0, None
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value), None
     s = str(value).strip()
     if not s or s.lower() in ("nan", "none", "-"):
-        return 0.0
+        return 0.0, None
     s = unicodedata.normalize("NFKD", s).replace("€", "").replace("EUR", "", 1)
     s = re.sub(r"[^\d,.\-()]", "", s)
     neg = s.startswith("(") and s.endswith(")")
-    s = s.strip("()").replace(" ", "")
-    if "," in s:
-        s = s.replace(".", "").replace(",", ".")
+    s = s.strip("()")
+    warning: Optional[str] = None
+    if "." in s and "," in s:
+        dec = "." if s.rfind(".") > s.rfind(",") else ","
+        thousands = "," if dec == "." else "."
+        s = s.replace(thousands, "").replace(dec, ".")
+    elif "." in s or "," in s:
+        sep = "," if "," in s else "."
+        parts = s.split(sep)
+        if len(parts) > 2:
+            if not all(len(p) == 3 for p in parts[1:]):
+                logger.warning("Montant non parsé : %r -> 0.0", value)
+                return 0.0, UNREADABLE_AMOUNT
+            s = "".join(parts)
+        else:
+            if len(parts[1]) == 3 and parts[0].lstrip("-") not in ("", "0"):
+                warning = AMBIGUOUS_SEPARATOR
+            s = parts[0] + "." + parts[1]
     try:
         amount = float(s) if s else 0.0
     except ValueError:
         logger.warning("Montant non parsé : %r -> 0.0", value)
-        return 0.0
-    return -amount if neg else amount
+        return 0.0, UNREADABLE_AMOUNT
+    return (-amount if neg else amount), warning
+
+
+def _parse_amount(value: Any) -> float:
+    """Montant seul (sans avertissement) — voir _parse_amount_detail."""
+    return _parse_amount_detail(value)[0]
 
 
 def _parse_dates(series: pd.Series) -> pd.Series:
@@ -264,13 +339,20 @@ def _parse_dates(series: pd.Series) -> pd.Series:
     return parsed
 
 
-def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
+def parse_bank_csv(content: bytes, filename: str = "<memory>",
+                   warnings: Optional[list[str]] = None) -> list[dict]:
     """
     Parse un contenu CSV bancaire (UTF-8 / Latin-1, délimiteur auto-détecté)
     et retourne une liste de transactions normalisées :
         {id, date, libelle, debit, credit, montant}
     Lève ValueError si le format est invalide/incomplet.
+
+    `warnings` (optionnel) reçoit les anomalies NON bloquantes, par ligne :
+    dates illisibles (ligne ignorée), montants illisibles ou ambigus. Les
+    numéros de ligne comptent l'en-tête comme ligne 1 (lignes vides ignorées).
     """
+    if warnings is None:
+        warnings = []
     text: Optional[str] = None
     for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
@@ -312,16 +394,27 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
         )
     df = df.rename(columns=rename)
 
+    raw_dates = df["date"].copy()
     df["date"] = _parse_dates(df["date"])
     bad_dates = int(df["date"].isna().sum())
     if bad_dates == len(df):
         raise ValueError("Aucune date valide détectée dans la colonne 'Date'.")
     if bad_dates:
+        for idx in df.index[df["date"].isna()]:
+            warnings.append(
+                f"Ligne {int(idx) + 2} : date illisible « {raw_dates[idx]} » — ligne ignorée."
+            )
         df = df.dropna(subset=["date"])
 
     df["libelle"] = df["libelle"].fillna("").astype(str).str.strip()
-    df["debit"] = df["debit"].map(_parse_amount).abs()
-    df["credit"] = df["credit"].map(_parse_amount).abs()
+    for col, label in (("debit", "Débit"), ("credit", "Crédit")):
+        parsed = {}
+        for idx, raw in df[col].items():
+            amount, warn = _parse_amount_detail(raw)
+            parsed[idx] = amount
+            if warn:
+                warnings.append(f"Ligne {int(idx) + 2}, {label} « {raw} » : {warn}.")
+        df[col] = pd.Series(parsed, dtype="float64").abs()
     df = df.sort_values("date").reset_index(drop=True)
 
     transactions: list[dict] = []
@@ -336,7 +429,8 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
                 "montant": round(float(row["credit"] - row["debit"]), 2),
             }
         )
-    logger.info("CSV '%s' : %d transaction(s) normalisée(s)", filename, len(transactions))
+    logger.info("CSV '%s' : %d transaction(s) normalisée(s), %d avertissement(s)",
+                filename, len(transactions), len(warnings))
     return transactions
 
 
@@ -365,6 +459,9 @@ class UploadCSVResponse(BaseModel):
     total_credit: float
     solde: float
     transactions: list[Transaction]
+    # Anomalies non bloquantes du parsing (dates illisibles -> lignes ignorées,
+    # montants illisibles ou ambigus), à afficher à l'utilisateur.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ClassifyRequest(BaseModel):
@@ -426,6 +523,21 @@ class CompanyInfo(BaseModel):
     # Injecté tel quel dans les templates (page 1) et le headerTemplate
     # Chromium — limité à 1 Mo pour éviter les payloads démesurés.
     logo_data_uri: str = ""
+
+    @field_validator("capital")
+    @classmethod
+    def _validate_capital(cls, v: str) -> str:
+        """Refuse un capital non numérique (422) au lieu de laisser la
+        persistance échouer silencieusement ; la saisie est conservée telle
+        quelle pour l'affichage (« 1 000,00 » reste « 1 000,00 »)."""
+        from app.models.database import parse_capital
+        try:
+            parse_capital(v)
+        except ValueError as exc:
+            raise ValueError(
+                "Capital social invalide : saisir un montant, ex. « 1 000,00 »."
+            ) from exc
+        return v
 
     @field_validator("logo_data_uri")
     @classmethod
@@ -550,9 +662,12 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
     if not content.strip():
         raise HTTPException(status_code=400, detail="Le fichier est vide.")
 
+    parse_warnings: list[str] = []
     try:
         # P1 #8 : parsing CPU-bound (pandas) hors de l'event loop.
-        transactions = await anyio.to_thread.run_sync(parse_bank_csv, content, safe_name)
+        transactions = await anyio.to_thread.run_sync(
+            lambda: parse_bank_csv(content, safe_name, parse_warnings)
+        )
     except ValueError as exc:
         # Message d'entrée utilisateur attendu (colonnes manquantes, encodage…)
         raise HTTPException(status_code=422, detail=str(exc))
@@ -570,6 +685,7 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
         total_credit=round(sum(t["credit"] for t in transactions), 2),
         solde=round(sum(t["montant"] for t in transactions), 2),
         transactions=[Transaction(**t) for t in transactions],
+        warnings=parse_warnings,
     )
 
 
@@ -614,7 +730,7 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
     #   "persisted"     : transactions écrites en base (survivent au redémarrage)
     #   "memory_only"   : échec de persistance, session volatile (mode mémoire)
     try:
-        company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
+        company = await get_db().ensure_company(_company_info or {"name": "MA SOCIETE"})
         await get_db().save_transactions(company["id"], results)
         persistence = "persisted"
     except Exception as exc:
@@ -691,10 +807,14 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
 
     to_post: list[dict] = []
     corrected = rejected = 0
+    errors: list[dict] = []
     for item in request.transactions:
         tx = by_id.get(item.id)
         if tx is None or not item.validated:
             rejected += 1
+            errors.append({"id": item.id, "raison": (
+                "transaction introuvable dans la source" if tx is None
+                else "non validée par l'utilisateur")})
             continue
         if item.compte_pcg:
             tx = {**tx, "compte_pcg": item.compte_pcg}
@@ -723,17 +843,28 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
     # exposé dans la réponse via "persistence".
     persistence = "memory_only"
     try:
-        company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
+        company = await get_db().ensure_company(_company_info or {"name": "MA SOCIETE"})
         await get_db().save_journal_entries(engine.entries, company["id"])
         persistence = "persisted"
     except Exception as exc:
         logger.warning("Persistance journal ignorée : %s", exc)
 
+    # Rejets du moteur (compte invalide, opération soldée, montant nul…) :
+    # jusqu'ici silencieux côté client, désormais détaillés par transaction.
+    stats = getattr(engine, "last_import", {}) or {}
+    engine_rejects = list(stats.get("rejets", []))
+    errors.extend(engine_rejects)
+    rejected += len(engine_rejects)
+
     return JSONResponse({
-        "status": "success",
+        "status": "success" if not errors else "partial",
         "entries_created": len(entries),
         "compte_corrected": corrected,
         "rejected": rejected,
+        "errors": errors,
+        "invalid_accounts": int(stats.get("nb_comptes_invalides", 0)),
+        "skipped": int(stats.get("nb_soulees", 0)) + int(stats.get("nb_ignorees", 0)),
+        "netted": int(stats.get("nb_ambigues", 0)),
         "journal_balanced": all(e.is_balanced() for e in entries),
         "total_entries_in_journal": len(engine.entries),
         "persistence": persistence,
@@ -1047,7 +1178,10 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "app.main:app",
-        host=os.getenv("API_HOST", "0.0.0.0"),
+        # Local par défaut : les relevés bancaires ne sont pas exposés au
+        # réseau (l'authentification est désactivée quand aucun jeton n'est
+        # défini). Écouter sur le réseau exige un API_HOST explicite.
+        host=os.getenv("API_HOST", "127.0.0.1"),
         port=int(os.getenv("API_PORT", "8000")),
         reload=os.getenv("API_RELOAD", "false").lower() in ("1", "true", "yes"),
     )

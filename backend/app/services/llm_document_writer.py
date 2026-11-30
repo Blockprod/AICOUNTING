@@ -1336,7 +1336,10 @@ class LLMDocumentWriter:
     # ------------------------------------------------------------------
     @staticmethod
     def _clean_html(text: Optional[str]) -> str:
-        """Retire fences markdown / préfixe parasite d'une réponse LLM."""
+        """Retire fences markdown / préfixe parasite d'une réponse LLM, puis
+        filtre le HTML par liste blanche (S3.2 : ni script, ni attribut)."""
+        from app.services.html_sanitizer import sanitize_llm_html
+
         t = (text or "").strip()
         m = re.search(r"```(?:html)?\s*(.*?)```", t, re.DOTALL | re.IGNORECASE)
         if m:
@@ -1346,16 +1349,21 @@ class LLMDocumentWriter:
                 t = t[len(fence):]
             if t.endswith("```"):
                 t = t[:-3]
-        return t.strip()
+        return sanitize_llm_html(t.strip())
 
     @staticmethod
     def _sanitize_internal(html: str) -> str:
-        """Neutralise toute balise active dans un fragment destiné à un template."""
+        """Neutralise toute balise active dans un fragment destiné à un template.
+
+        Délègue au filtre par LISTE BLANCHE (S3.2) : l'ancienne liste noire par
+        regex laissait passer <img onerror=…>, javascript: et <svg>, alors que
+        les textes de repli insèrent le nom de société sans échappement.
+        """
+        from app.services.html_sanitizer import sanitize_llm_html
+
         if not html:
             return ""
-        return re.sub(
-            r"<\s*/?\s*(script|iframe|object|embed|link|meta|form|input|button|style)\b[^>]*>",
-            "", html, flags=re.IGNORECASE).strip()
+        return sanitize_llm_html(html).strip()
 
 
 # ---------------------------------------------------------------------------

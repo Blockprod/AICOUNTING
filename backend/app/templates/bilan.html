@@ -39,7 +39,7 @@
     {%- set neg = s.startswith('-') -%}
     {%- set d = (s.lstrip('+-') | float(0.0)) | round(2) -%}
     {%- set txt = '{:,.2f}'.format(d) -%}
-    {{ ('-' if neg else '') + txt.replace('.', ',').replace(',', ' ') }}
+    {{ ('-' if neg else '') + txt.replace(',', ' ').replace('.', ',') }}
   {%- endif -%}
 {%- endmacro %}
 
@@ -196,7 +196,9 @@
 
 <p class="{{ 'balance-check' if _b.get('equilibre') else 'balance-alert' }}">
   {% if _b.get('equilibre') %}✔ Bilan équilibré (Actif = Passif)
-  {% else %}⚠ Déséquilibre — écritures d'inventaire à valider{% endif %}
+  {% else %}⚠ Bilan déséquilibré : écart de {{ eur(_b.get('ecart', _zero)) }} € entre l'actif et le passif — ces états ne peuvent pas être déposés en l'état.
+    {% if _b.get('comptes_non_repris') %}Comptes non repris au bilan : {{ _b.get('comptes_non_repris') | join(', ') }}.{% endif %}
+  {% endif %}
 </p>
 
 {# ---------------- SIGNATURES ---------------- #}

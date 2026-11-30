@@ -242,13 +242,17 @@ function Dashboard() {
    * En cas d'échec : toast d'erreur + bouton « Relancer la validation ». */
   const autoValidate = useCallback(
     async (items: ClassifiedTransaction[]) => {
-      const targets = items.filter((t) => /^\d{3,6}$/.test(t.compte_pcg));
+      // Jamais renvoyer une ligne déjà comptabilisée (la relance manuelle
+      // repasse toutes les lignes : sans ce filtre, les écritures doublaient).
+      const pending = items.filter((t) => t.statut !== "validated");
+      const targets = pending.filter((t) => /^\d{3,6}$/.test(t.compte_pcg));
+      const sansCompte = pending.length - targets.length;
       if (targets.length === 0) {
         setValidationFailed(true);
         error({
           title: "Auto-validation impossible",
           description:
-            "Aucune ligne ne comporte de compte PCG valide (3 à 6 chiffres). Vérifiez la classification.",
+            "Aucune ligne en attente ne comporte de compte PCG valide (3 à 6 chiffres). Vérifiez la classification.",
         });
         return;
       }
@@ -265,20 +269,38 @@ function Dashboard() {
             compte_pcg: t.compte_pcg,
           }))
         );
-        const okIds = new Set(targets.map((t) => t.id));
+        // Seules les lignes réellement comptabilisées passent en « validated ».
+        const errors = res.errors ?? [];
+        const rejectedIds = new Set(errors.map((e) => e.id));
+        const okIds = new Set(targets.filter((t) => !rejectedIds.has(t.id)).map((t) => t.id));
         setRows((prev) => prev.map((t) => (okIds.has(t.id) ? { ...t, statut: "validated" } : t)));
-        if (res.nb_rejetees > 0) {
+
+        const problems: string[] = [];
+        if (res.rejected > 0) {
+          problems.push(
+            `${res.rejected} rejetée(s) : ${errors.map((e) => `#${e.id} ${e.raison}`).join(" | ")}`
+          );
+        }
+        if (sansCompte > 0) {
+          problems.push(`${sansCompte} ligne(s) sans compte PCG non comptabilisée(s)`);
+        }
+        if (problems.length > 0) {
           setValidationFailed(true);
           error({
             title: "Auto-validation partielle",
-            description: `${res.nb_validees} validée(s), ${res.nb_rejetees} rejetée(s) : ${res.erreurs
-              .map((e) => `#${e.id} ${e.erreur}`)
-              .join(" | ")}`,
+            description: `${res.entries_created} écriture(s) créée(s) ; ${problems.join(" ; ")}`,
           });
         } else {
           success({
-            title: `${res.nb_validees} écriture(s) auto-validée(s)`,
-            description: "Les écritures en partie double sont enregistrées — aucune action requise.",
+            title: `${res.entries_created} écriture(s) auto-validée(s)`,
+            description: "Les écritures en partie double ont été générées.",
+          });
+        }
+        if (res.persistence !== "persisted") {
+          error({
+            title: "Écritures non enregistrées en base",
+            description:
+              "Les écritures sont seulement en mémoire et seront perdues au redémarrage du serveur. Vérifiez la base de données (journal du backend).",
           });
         }
       } catch (err) {

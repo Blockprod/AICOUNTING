@@ -3,7 +3,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { DragEvent } from "react";
 import { motion } from "framer-motion";
-import { CheckCircle2, FileUp, Loader2, UploadCloud } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileUp, Loader2, UploadCloud } from "lucide-react";
 
 import { uploadCsv, ApiError } from "@/lib/api";
 import { Progress } from "@/components/ui/progress";
@@ -33,6 +33,8 @@ export function DropZone({ onParsed, onError, disabled }: DropZoneProps) {
   const [progress, setProgress] = useState(0);
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Anomalies non bloquantes renvoyées par le parsing (lignes ignorées, etc.).
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [isDragActive, setIsDragActive] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -40,6 +42,7 @@ export function DropZone({ onParsed, onError, disabled }: DropZoneProps) {
   const handleFile = useCallback(
     async (file: File): Promise<void> => {
       setError(null);
+      setWarnings([]);
       if (!/\.(csv|txt)$/i.test(file.name)) {
         const msg = "Seuls les fichiers .csv sont acceptés.";
         setError(msg);
@@ -61,6 +64,7 @@ export function DropZone({ onParsed, onError, disabled }: DropZoneProps) {
 
       try {
         const result = await uploadCsv(file, setProgress);
+        setWarnings(result.warnings ?? []);
         setPhase("done");
         onParsed(result.transactions, result.filename);
       } catch (err) {
@@ -181,12 +185,31 @@ export function DropZone({ onParsed, onError, disabled }: DropZoneProps) {
           >
             <CheckCircle2 className="h-9 w-9 text-emerald-500" />
             <p className="text-sm font-semibold text-emerald-500">«&nbsp;{fileName}&nbsp;» importé ✔</p>
+            {warnings.length > 0 && (
+              <div
+                role="alert"
+                className="max-w-lg rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-left text-xs text-amber-600"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <p className="mb-1 flex items-center gap-1 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {warnings.length} anomalie(s) dans le fichier — à vérifier
+                </p>
+                <ul className="list-disc space-y-0.5 pl-4">
+                  {warnings.slice(0, 5).map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+                {warnings.length > 5 && <p className="mt-1">… et {warnings.length - 5} autre(s).</p>}
+              </div>
+            )}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setPhase("idle");
                 setError(null);
+                setWarnings([]);
                 openPicker();
               }}
               className="mt-1 inline-flex items-center gap-1 text-xs text-primary underline-offset-4 hover:underline"

@@ -1,0 +1,3 @@
+# Références de caractérisation (tests/golden) : toujours en LF, comme les
+# écrit UPDATE_GOLDEN=1, pour éviter des fichiers « modifiés » sans diff.
+backend/tests/golden/*.json text eol=lf

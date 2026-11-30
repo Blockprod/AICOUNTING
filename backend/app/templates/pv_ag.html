@@ -37,7 +37,7 @@
     {%- set neg = s.startswith('-') -%}
     {%- set d = (s.lstrip('+-') | float(0.0)) | round(2) -%}
     {%- set txt = '{:,.2f}'.format(d) -%}
-    {{ ('-' if neg else '') + txt.replace('.', ',').replace(',', ' ') }}
+    {{ ('-' if neg else '') + txt.replace(',', ' ').replace('.', ',') }}
   {%- endif -%}
 {%- endmacro %}
 

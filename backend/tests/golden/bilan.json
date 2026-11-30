@@ -1,0 +1,34 @@
+{
+  "actif": [
+    {
+      "brut": "1222.84",
+      "net": "1222.84",
+      "poste": "Autres créances"
+    },
+    {
+      "brut": "3407.94",
+      "net": "3407.94",
+      "poste": "Disponibilités (banque, caisse)"
+    }
+  ],
+  "comptes_non_repris": [],
+  "ecart": "0.00",
+  "equilibre": true,
+  "passif": [
+    {
+      "montant": "5000.00",
+      "poste": "Capital et réserves"
+    },
+    {
+      "montant": "207.50",
+      "poste": "Dettes fiscales et sociales"
+    },
+    {
+      "montant": "-576.72",
+      "poste": "Résultat de l'exercice (perte)"
+    }
+  ],
+  "resultat_net": "-576.72",
+  "total_actif": "4630.78",
+  "total_passif": "4630.78"
+}

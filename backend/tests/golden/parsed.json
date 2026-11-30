@@ -1,0 +1,90 @@
+[
+  {
+    "credit": 5000.0,
+    "date": "2025-01-02",
+    "debit": 0.0,
+    "id": 1,
+    "libelle": "APPORT EN CAPITAL",
+    "montant": 5000.0
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-05",
+    "debit": 120.0,
+    "id": 2,
+    "libelle": "CB AMAZON MARKETPLACE",
+    "montant": -120.0
+  },
+  {
+    "credit": 45.0,
+    "date": "2025-01-06",
+    "debit": 0.0,
+    "id": 3,
+    "libelle": "REMBOURSEMENT AMAZON",
+    "montant": 45.0
+  },
+  {
+    "credit": 1200.0,
+    "date": "2025-01-10",
+    "debit": 0.0,
+    "id": 4,
+    "libelle": "VIR CLIENT ACME FACTURE 12",
+    "montant": 1200.0
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-12",
+    "debit": 240.0,
+    "id": 5,
+    "libelle": "PRESTATION NETTOYAGE BUREAUX",
+    "montant": -240.0
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-15",
+    "debit": 900.0,
+    "id": 6,
+    "libelle": "PRLV URSSAF",
+    "montant": -900.0
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-16",
+    "debit": 2100.0,
+    "id": 7,
+    "libelle": "VIREMENT SALAIRE JANVIER",
+    "montant": -2100.0
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-20",
+    "debit": 300.0,
+    "id": 8,
+    "libelle": "PRLV SEPA DGFIP IMPOTS TVA",
+    "montant": -300.0
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-25",
+    "debit": 12.5,
+    "id": 9,
+    "libelle": "FRAIS BANCAIRES",
+    "montant": -12.5
+  },
+  {
+    "credit": 0.0,
+    "date": "2025-01-28",
+    "debit": 1234.56,
+    "id": 10,
+    "libelle": "ACHAT MATERIEL INFORMATIQUE",
+    "montant": -1234.56
+  },
+  {
+    "credit": 20.0,
+    "date": "2025-01-31",
+    "debit": 50.0,
+    "id": 11,
+    "libelle": "OPERATION MIXTE FACTURE",
+    "montant": -30.0
+  }
+]

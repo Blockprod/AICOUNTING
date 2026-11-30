@@ -23,8 +23,8 @@ centime) par load_entries() — jamais de float exposé au moteur comptable.
 
 Usage (FastAPI) :
     from app.models.database import init_db, close_db, get_db
-    @app.on_event("startup")
-    async def _startup(): await init_db()
+    lifespan FastAPI : await init_db() au démarrage, await close_db() à l'arrêt
+    (voir app.main._lifespan)
 """
 
 from __future__ import annotations
@@ -144,6 +144,36 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_account ON "Account"(companyId, number);
 """
 
 
+def parse_capital(value: Any) -> Decimal:
+    """Capital social saisi librement -> Decimal.
+
+    Accepte les formats courants : « 1000 », « 1 000.00 », « 1 000,00 »,
+    « 10 000 € », « 1.000,50 ». Vide ou None -> 0. Lève ValueError pour une
+    valeur non numérique (ex. « mille »), à refuser explicitement par l'API.
+    Le séparateur décimal est le DERNIER « . » ou « , » ; l'autre éventuel
+    est un séparateur de milliers.
+    """
+    if value is None:
+        return Decimal("0")
+    if isinstance(value, (int, float, Decimal)):
+        return Decimal(str(value))
+    s = str(value).strip()
+    for ch in (" ", " ", " ", "€", "EUR", "eur"):
+        s = s.replace(ch, "")
+    if not s:
+        return Decimal("0")
+    last = max(s.rfind("."), s.rfind(","))
+    if last != -1:
+        s = s[:last].replace(".", "").replace(",", "") + "." + s[last + 1:]
+    try:
+        d = Decimal(s)
+    except ArithmeticError as exc:
+        raise ValueError(f"Capital non numérique : {value!r}") from exc
+    if not d.is_finite() or d < 0:
+        raise ValueError(f"Capital invalide : {value!r}")
+    return d
+
+
 def _dec(value: Any) -> str:
     """Montant SQLite (REAL/int/str/None) -> chaîne Decimal canonique "123.45".
 
@@ -242,24 +272,58 @@ class DatabaseService:
     # ------------------------------------------------------------------
     # Opérations métier (identifiants de tables TOUJOURS quotés "...")
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Société : modèle MONO-SOCIÉTÉ (décision D13). Une seule société
+    # « active » (la plus récemment mise à jour) porte le journal. Renommer
+    # la société la MET À JOUR au lieu d'en créer une nouvelle : l'ancien
+    # comportement (une société par nom) dupliquait le journal sous une 2e
+    # société après un redémarrage.
+    # ------------------------------------------------------------------
+    async def get_active_company(self) -> Optional[dict]:
+        rows = await self.fetch_all(
+            'SELECT * FROM "Company" ORDER BY updatedAt DESC, createdAt DESC, rowid DESC LIMIT 1')
+        return rows[0] if rows else None
+
+    async def count_companies(self) -> int:
+        rows = await self.fetch_all('SELECT COUNT(*) AS n FROM "Company"')
+        return int(rows[0]["n"]) if rows else 0
+
+    @staticmethod
+    def _company_params(data: dict) -> tuple:
+        return (data["name"], data.get("legal_form", "SAS"),
+                float(parse_capital(data.get("capital", 0))),
+                data.get("address"), data.get("city"), data.get("rcs"), data.get("siret"),
+                data.get("vat_number"), data.get("manager"))
+
     async def upsert_company(self, data: dict) -> dict:
-        """Crée/retourne la société par nom."""
-        existing = await self.fetch_all(
-            'SELECT * FROM "Company" WHERE name = ?', (data["name"],)
-        )
-        if existing:
-            return existing[0]
+        """Met à jour la société active avec `data`, ou la crée s'il n'y en a pas."""
+        active = await self.get_active_company()
+        if active is not None:
+            await self.execute(
+                '''UPDATE "Company" SET name=?, legalForm=?, capital=?, address=?, city=?,
+                       rcs=?, siret=?, vatNumber=?, manager=?, updatedAt=datetime('now')
+                   WHERE id=?''',
+                (*self._company_params(data), active["id"]),
+            )
+            logger.info("Société active mise à jour : %s", data["name"])
+            return {**data, "id": active["id"]}
         import uuid
         cid = data.get("id") or uuid.uuid4().hex
         await self.execute(
             '''INSERT INTO "Company" (id,name,legalForm,capital,address,city,rcs,siret,vatNumber,manager)
                VALUES (?,?,?,?,?,?,?,?,?,?)''',
-            (cid, data["name"], data.get("legal_form", "SAS"), float(data.get("capital", 0)),
-             data.get("address"), data.get("city"), data.get("rcs"), data.get("siret"),
-             data.get("vat_number"), data.get("manager")),
+            (cid, *self._company_params(data)),
         )
         logger.info("Société créée : %s", data["name"])
-        return {"id": cid, **data}
+        return {**data, "id": cid}
+
+    async def ensure_company(self, default: dict) -> dict:
+        """Retourne la société active SANS la modifier ; la crée depuis
+        `default` seulement s'il n'en existe aucune."""
+        active = await self.get_active_company()
+        if active is not None:
+            return active
+        return await self.upsert_company(default)
 
     async def save_transactions(self, company_id: str, transactions: list[dict]) -> int:
         """Persiste des transactions classifiées ; retourne le nombre inséré."""
@@ -310,8 +374,9 @@ class DatabaseService:
                     len(entries), company_id)
         return len(entries)
 
-    async def load_entries(self) -> list[dict]:
-        """Charge TOUTES les écritures avec leurs lignes pour réhydrater le moteur.
+    async def load_entries(self, company_id: Optional[str] = None) -> list[dict]:
+        """Charge les écritures (de `company_id` si fourni, sinon toutes) avec
+        leurs lignes pour réhydrater le moteur.
 
         Retourne une liste de dicts :
             {numero, date, piece, libelle, total_debit, total_credit,
@@ -319,8 +384,13 @@ class DatabaseService:
         Les montants sont des chaînes Decimal canoniques ("123.45") — jamais
         de float — et les dates des chaînes ISO (YYYY-MM-DD).
         """
-        entries = await self.fetch_all(
-            'SELECT * FROM "JournalEntry" ORDER BY numero, id')
+        if company_id is not None:
+            entries = await self.fetch_all(
+                'SELECT * FROM "JournalEntry" WHERE companyId = ? ORDER BY numero, id',
+                (company_id,))
+        else:
+            entries = await self.fetch_all(
+                'SELECT * FROM "JournalEntry" ORDER BY numero, id')
         if not entries:
             return []
         lines = await self.fetch_all(
@@ -377,7 +447,9 @@ class DatabaseService:
         if ok:
             tables = [r["name"] for r in await self.fetch_all(
                 "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-        return {"connected": ok, "mode": self.mode, "path": str(self.path),
+        # Pas de chemin de fichier : /health est public (sans jeton) et ne doit
+        # pas révéler l'emplacement de la base sur le disque.
+        return {"connected": ok, "mode": self.mode,
                 "tables": tables, "prisma_available": self.prisma is not None}
 
 

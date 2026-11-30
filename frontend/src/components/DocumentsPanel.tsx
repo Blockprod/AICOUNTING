@@ -273,7 +273,11 @@ export function DocumentsPanel() {
           <iframe
             ref={previewRef}
             title={`Prévisualisation ${previewDoc.title}`}
-            sandbox="allow-same-origin allow-modals allow-popups allow-scripts"
+            // Pas de « allow-scripts » (S3.2) : combiné à « allow-same-origin »,
+            // il annulait le bac à sable (le document pouvait exécuter du code
+            // avec l'origine de l'application). Les documents n'ont aucun
+            // script ; l'impression est déclenchée par la page parente.
+            sandbox="allow-same-origin allow-modals allow-popups"
             srcDoc={previewHtml}
             className={cn(
               "h-[70vh] w-full rounded-lg border bg-white shadow-inner"

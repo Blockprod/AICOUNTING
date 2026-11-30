@@ -322,7 +322,9 @@ class TestFinancialStatements:
         sig = cr["sig_detaillee"]
         assert sig["ventes_ht"] == "5000.00"
         assert sig["excedent_brut_exploitation"] == "2500.00"
-        assert Decimal(cr["sig"]) > 0
+        # Le « seuil d'imputation de rémunération du dirigeant » inventé a
+        # été retiré (S1.4) : aucune clé « sig » ne doit réapparaître.
+        assert "sig" not in cr
 
     def test_bilan_equilibre(self):
         bilan = generate_balance_sheet(self.make_engine())
@@ -352,22 +354,27 @@ class TestInpiDocuments:
     def test_html_bilan(self):
         html = render_bilan(self.bilan, self.COMPANY, self.FY)
         assert "<!DOCTYPE html>" in html
-        assert "TEST CO" in html and "ACTIF" in html and "PASSIF" in html
+        # Templates « premium » : texte en casse normale, majuscules par CSS
+        # (text-transform) -> comparaison insensible à la casse.
+        up = html.upper()
+        assert "TEST CO" in html and "ACTIF" in up and "PASSIF" in up
         assert "@media print" in html and "size: A4" in html
 
     def test_html_compte_resultat(self):
         html = render_compte_resultat(self.cr, self.COMPANY, self.FY)
-        assert "PRODUITS" in html and "CHARGES" in html and "SIG" in html
+        up = html.upper()
+        assert "PRODUITS" in up and "CHARGES" in up and "SIG" in html
 
     def test_html_pv_ag(self):
         html = render_pv_ag(self.bilan, self.cr, self.COMPANY, self.FY)
-        assert "ASSEMBLÉE GÉNÉRALE" in html
+        assert "ASSEMBLÉE GÉNÉRALE" in html.upper()
         assert "Première résolution" in html and "Quatrième résolution" in html
-        assert "5000.00" in html or "2500.00" in html   # données injectées
+        # Données injectées, au format français de la macro eur (S4.5).
+        assert "5 000,00" in html or "2 500,00" in html
 
     def test_html_confidentialite(self):
         html = render_confidentialite(self.COMPANY, self.FY)
-        assert "CONFIDENTIEL" in html
+        assert "CONFIDENTIEL" in html.upper()
         assert "secret des affaires" in html.lower()
         assert "RGPD" in html
 
@@ -471,8 +478,8 @@ class TestInpiDocuments:
             text = self._pdf_visible_text(pdf)
             # En-tête complet présent (pas de démarrage mid-document)
             assert "MA SOCIETE" in text, f"{name}: en-tête société absent (tronqué ?)"
-            # Titre du document
-            assert any(t in text for t in title_variants), \
+            # Titre du document (insensible à la casse : « Bilan » rendu tel quel)
+            assert any(t.upper() in text.upper() for t in title_variants), \
                 f"{name}: titre {title_variants} absent (tronqué ?)"
             # Fin du document (zone de signature)
             assert ("Le Président" in text) or ("Signature" in text), \
@@ -670,11 +677,11 @@ class TestAPI:
 
         r = client.get("/api/v1/documents/pv-ag?use_llm=false")
         assert r.status_code == 200
-        assert "ASSEMBLÉE GÉNÉRALE" in r.text
+        assert "ASSEMBLÉE GÉNÉRALE" in r.text.upper()
 
         r = client.get("/api/v1/documents/confidentiality?use_llm=false")
         assert r.status_code == 200
-        assert "CONFIDENTIEL" in r.text
+        assert "CONFIDENTIEL" in r.text.upper()
 
     def test_document_pdf_format(self, client):
         try:
@@ -818,23 +825,27 @@ class TestCompanyBranding:
         detail = str(r.json().get("detail", "")).lower()
         assert "logo" in detail or "1 mo" in detail.replace(" ", "")
 
-    def test_render_bilan_contient_logo(self):
-        """L'en-tête brandé de page 1 injecte le data URI du logo dans le HTML."""
+    def test_render_bilan_nom_seul_logo_dans_entete_pdf(self):
+        """En-tête minimal (exigence propriétaire, _brand_header.html) : l'aperçu
+        HTML n'affiche que le NOM ; le logo figure dans l'en-tête des PDF
+        (build_brand). Confirmé par l'utilisateur lors de l'étape S4.5."""
+        from app.services.inpi_documents import build_brand
         eng = AccountingEngine()
         eng.create_double_entry("512", "101", Decimal("10000.00"), date="2025-01-01")
         bilan = generate_balance_sheet(eng)
         company = {"name": "BRAND CO", "logo_data_uri": self.LOGO}
         html = render_bilan(bilan, company)
-        assert self.LOGO in html
         assert "BRAND CO" in html
-        assert "height:44px" in html
+        assert self.LOGO not in html
+        assert self.LOGO in build_brand(company)["header_chromium"]
 
-    def test_render_bilan_sans_logo_monogramme(self):
-        """Sans logo : monogramme stylisé (initiales sur carré bleu)."""
+    def test_render_bilan_sans_logo_nom_seul(self):
+        """Sans logo : le nom seul, sans monogramme (en-tête minimal)."""
         eng = AccountingEngine()
         bilan = generate_balance_sheet(eng)
         html = render_bilan(bilan, {"name": "ZETA", "logo_data_uri": ""})
-        assert "background:#1e3a8a" in html and ">ZE<" in html
+        assert "ZETA" in html
+        assert ">ZE<" not in html
 
     def test_html_to_pdf_sans_brand_regression(self):
         """html_to_pdf(html) SANS brand fonctionne toujours (régression)."""
@@ -1021,8 +1032,8 @@ class TestPrintQuality:
 
     # ------------------------------------------------------------------
     def test_header_minimal(self):
-        """Le HTML rendu (.flow-brand) ne contient NI TVA, NI adresse, NI SIRET ;
-        il contient bien le logo en data-URI."""
+        """Le HTML rendu (.flow-brand) ne contient NI TVA, NI adresse, NI SIRET,
+        NI logo : nom de la société seul (le logo est dans l'en-tête PDF)."""
         html = render_bilan(self._bilan(), self.COMPANY)
         assert "N° TVA intracommunautaire" not in html
         assert "N TVA" not in html
@@ -1030,9 +1041,9 @@ class TestPrintQuality:
         assert self.COMPANY["siret"] not in html
         assert self.COMPANY["rcs"] not in html
         assert self.COMPANY["vat_number"] not in html
-        # Bloc brandé écran : logo data-URI + nom société
+        # Bloc brandé écran : nom de la société uniquement
         assert 'class="flow-brand"' in html
-        assert self.LOGO in html
+        assert self.LOGO not in html
         assert self.COMPANY["name"] in html
 
     def test_build_brand_en_tete_sans_coordonnees(self):
@@ -1062,7 +1073,8 @@ class TestPrintQuality:
     def test_typo_aria_non_inter(self):
         """Police Arial/Helvetica (pas Inter) + letter-spacing neutralisé."""
         html = render_bilan(self._bilan(), self.COMPANY)
-        assert "Arial, Helvetica, sans-serif" in html
+        # Arial en tête de la pile de polices (suivie de replis système).
+        assert re.search(r"font-family:\s*Arial,\s*Helvetica", html)
         assert "Inter" not in html
         assert "letter-spacing: normal !important" in html
         assert "justify" not in html.replace("justify-content", "")
@@ -1089,5 +1101,6 @@ class TestPrintQuality:
         for broken in ("Ca p ital", "T O TAL", "char g es", "T O TAL PA SS IF"):
             assert broken not in compact, f"mot cassé détecté dans le PDF : {broken!r}"
         # Les libellés réels sont intacts (aucune lettre isolée parasite)
-        assert re.search(r"TOTAL\s+ACTIF", text), "'TOTAL ACTIF' introuvable intact"
+        # « Total actif » rendu en casse normale par les templates premium.
+        assert re.search(r"TOTAL\s+ACTIF", text, re.I), "'TOTAL ACTIF' introuvable intact"
         assert "CAPITAL" in text.replace(" ", "").upper() or "BILAN" in text.upper()
