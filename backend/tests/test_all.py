@@ -322,7 +322,9 @@ class TestFinancialStatements:
         sig = cr["sig_detaillee"]
         assert sig["ventes_ht"] == "5000.00"
         assert sig["excedent_brut_exploitation"] == "2500.00"
-        assert Decimal(cr["sig"]) > 0
+        # Le « seuil d'imputation de rémunération du dirigeant » inventé a
+        # été retiré (S1.4) : aucune clé « sig » ne doit réapparaître.
+        assert "sig" not in cr
 
     def test_bilan_equilibre(self):
         bilan = generate_balance_sheet(self.make_engine())

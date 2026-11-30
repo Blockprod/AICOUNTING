@@ -6,7 +6,7 @@
      - h1 « Compte de résultat » 28pt centré
      - h2 « I Produits » / « II Charges » / « III Soldes intermédiaires de gestion »
      - Encadré résultat net (.result-box rouge/vert)
-     - Note SIG + taux de marge nette (9pt #718096 centré)
+     - Note taux de marge nette (9pt #718096 centré)
      - Signatures 2 colonnes
    - En-tête brandé = _brand_header.html (.flow-brand, écran uniquement).
    - Aucun pied de page in-flow.
@@ -118,8 +118,7 @@
   <div class="amount">{{ eur(_c.get('resultat', _zero)) }} €</div>
 </div>
 
-<p class="cr-note">Seuil indicatif d'imputation de rémunération du dirigeant (SIG) :
-  {{ eur(_c.get('sig', 0)) }} € — Taux de marge nette : {{ eur(_c.get('taux_marge_nette', 0)) }} %</p>
+<p class="cr-note">Taux de marge nette : {{ eur(_c.get('taux_marge_nette', 0)) }} %</p>
 
 {# ---------------- SIGNATURES ---------------- #}
 <div class="signatures">

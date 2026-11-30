@@ -4,8 +4,8 @@ AICOUNTING - États financiers (Bilan & Compte de résultat, PCG français)
 Génération DÉTERMINISTE à partir des soldes de l'AccountingEngine.
 
     - generate_balance_sheet()     : ACTIF / PASSIF (classes 1 à 5)
-    - generate_income_statement()  : Charges (6) / Produits (7) + SIG
-      (Seuil d'Imputation de Rémunération du dirigeant — information fiscale)
+    - generate_income_statement()  : Charges (6) / Produits (7) + soldes
+      intermédiaires de gestion (SIG, indicateurs de gestion simplifiés)
 
 Règles PCG :
     - Bilan : Actif = Passif (identité fondamentale vérifiée)
@@ -278,18 +278,14 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
 # ---------------------------------------------------------------------------
 def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwargs) -> dict:
     """
-    Compte de résultat PCG (format synthétique) + SIG.
-
-    SIG = Seuil d'Imputation de Rémunération du dirigeant (information
-    fiscale pour EIRL/micro) : ici calculé comme 3 x PASS du SMIC horaire
-    légal sur la masse salariale dirigeant identifiée (comptes 641/421
-    rattachés), sinon 0. Valeur indicative.
+    Compte de résultat PCG (format synthétique) + soldes intermédiaires de
+    gestion (SIG) simplifiés (formules à compléter : étape S4.4).
 
     Retourne :
       {
         "charges": [{poste, montant}], "produits": [{poste, montant}],
         "total_charges", "total_produits", "resultat", "benefice": bool,
-        "marge_commerciale", "ebitda_indicatif", "sig", "taux_marge_nette"
+        "sig_detaillee": {...}, "taux_marge_nette"
       }
     """
     eng = engine or AccountingEngine()
@@ -349,11 +345,6 @@ def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwarg
     exceptionnel = _sum_prefix(balances, ("67",)) - _sum_prefix(balances, ("77",))
     resultat_avant_impot = q2(resultat_exploitation - financier - exceptionnel)
 
-    # SIG : seuil indicatif de rémunération dirigeant (3 x PASS annualisé ~ 13 800 € en 2026)
-    SMIC_HORAIRE_2026 = Decimal("12.02")
-    PASS_ANNUEL = q2(SMIC_HORAIRE_2026 * Decimal("35") * Decimal("52"))
-    sig = q2(Decimal("3") * PASS_ANNUEL)
-
     taux_marge_nette = (
         q2(resultat / total_produits * 100) if total_produits != ZERO else ZERO
     )
@@ -380,6 +371,5 @@ def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwarg
             "resultat_exceptionnel": _fmt(-exceptionnel),
             "resultat_avant_impot": _fmt(resultat_avant_impot),
         },
-        "sig": _fmt(sig),
         "taux_marge_nette": f"{taux_marge_nette:.2f}",
     }
