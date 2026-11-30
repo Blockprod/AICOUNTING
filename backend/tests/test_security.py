@@ -112,12 +112,21 @@ def test_texte_de_repli_avec_nom_de_societe_malveillant(monkeypatch):
 
     writer = LLMDocumentWriter.__new__(LLMDocumentWriter)   # sans client Ollama
     writer.model = "test"
-    monkeypatch.setattr(writer, "_generate_text", lambda *a, **k: None, raising=False)
+    # write_pv_ag / write_confidentiality appellent la variante synchrone.
+    monkeypatch.setattr(writer, "_generate_text_sync", lambda *a, **k: None, raising=False)
     company = {"name": '<img src=x onerror="alert(1)">ACME', "legal_form": "SAS"}
     out = writer.write_pv_ag(company, {"end_date": "2025-12-31"}, {}, {})
     conf = writer.write_confidentiality(company, {"end_date": "2025-12-31"})
     for html in [*out["resolutions"].values(), conf]:
         _assert_inoffensif(html)
+
+
+@pytest.mark.parametrize("payload", MALICIOUS)
+def test_sanitize_internal_liste_blanche(payload):
+    """Le filtre interne de l'amont (#36/#37) délègue à la liste blanche."""
+    from app.services.llm_document_writer import LLMDocumentWriter
+
+    _assert_inoffensif(LLMDocumentWriter._sanitize_internal(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -178,11 +187,13 @@ def test_redacteur_llm_utilise_hote_et_timeout(monkeypatch):
 
     monkeypatch.setattr(ollama, "Client", _FakeClient)
     monkeypatch.setattr(ollama, "chat", lambda **kw: pytest.fail("appel module sans timeout"))
+    monkeypatch.setenv("DOCUMENT_LLM_TIMEOUT", "42")
     llm = LLMClient(host="http://ollama.test:11434", timeout=12.5)
-    writer = LLMDocumentWriter(llm=llm)
-    assert writer._generate_text("sys", "user") == "<p>Texte</p>"
+    writer = LLMDocumentWriter(llm_client=llm)
+    assert writer._generate_text_sync("sys", "user") == "<p>Texte</p>"
     assert seen["host"] == "http://ollama.test:11434"
-    assert seen["timeout"] == 12.5
+    # Timeout propre à la génération de documents (DOCUMENT_LLM_TIMEOUT, amont #36/#37).
+    assert seen["timeout"] == writer.timeout == 42.0
     assert seen["model"] == writer.model
 
 
