@@ -183,6 +183,69 @@ def compute_result(balances: dict[str, Decimal]) -> Decimal:
     ))
 
 
+def _nat(balances: dict[str, Decimal], prefixes: tuple[str, ...],
+         exclude: tuple[str, ...] = (), produit: bool = False) -> Decimal:
+    """Somme des soldes NATURELS (charge = débiteur positif, produit =
+    créditeur positif) des comptes commençant par `prefixes`, hors `exclude`."""
+    total = ZERO
+    for compte, solde in balances.items():
+        if any(compte.startswith(p) for p in prefixes) and \
+                not any(compte.startswith(e) for e in exclude):
+            total += -solde if produit else solde
+    return q2(total)
+
+
+def compute_sig(balances: dict[str, Decimal]) -> dict[str, Decimal]:
+    """Soldes intermédiaires de gestion (cascade standard du PCG).
+
+    Chaque compte des classes 6 et 7 est repris une seule fois : la cascade
+    aboutit exactement au résultat net (contrôlé dans le compte de résultat).
+    Les clés historiques (ventes_ht, marge_brute, resultat_avant_impot…) sont
+    conservées pour les consommateurs existants ; marge_brute = marge
+    commerciale.
+    """
+    P = lambda pre, exc=(): _nat(balances, pre, exc, produit=True)  # noqa: E731
+    C = lambda pre, exc=(): _nat(balances, pre, exc)                 # noqa: E731
+
+    chiffre_affaires = P(("70",))
+    ventes_marchandises = P(("707", "7097"))
+    cout_achat_marchandises = C(("607", "6087", "6097", "6037"))
+    marge_commerciale = q2(ventes_marchandises - cout_achat_marchandises)
+    production = q2(P(("70",), ("707", "7097")) + P(("71", "72")))
+    consommations = C(("60", "61", "62"), ("607", "6087", "6097", "6037"))
+    valeur_ajoutee = q2(marge_commerciale + production - consommations)
+    subventions = P(("74",))
+    impots_taxes = C(("63",))
+    charges_personnel = C(("64",))
+    ebe = q2(valeur_ajoutee + subventions - impots_taxes - charges_personnel)
+    resultat_exploitation = q2(
+        ebe
+        + P(("75", "78", "79"), ("786", "787", "796", "797"))
+        - C(("65", "68"), ("686", "687"))
+    )
+    resultat_financier = q2(P(("76", "786", "796")) - C(("66", "686")))
+    rcai = q2(resultat_exploitation + resultat_financier)
+    resultat_exceptionnel = q2(P(("77", "787", "797")) - C(("67", "687")))
+    participation_impots = C(("69",))
+    resultat_net = q2(rcai + resultat_exceptionnel - participation_impots)
+    return {
+        "ventes_ht": chiffre_affaires,
+        "marge_commerciale": marge_commerciale,
+        "marge_brute": marge_commerciale,
+        "production_exercice": production,
+        "consommations_tiers": consommations,
+        "valeur_ajoutee": valeur_ajoutee,
+        "masse_salariale": charges_personnel,
+        "excedent_brut_exploitation": ebe,
+        "resultat_exploitation": resultat_exploitation,
+        "resultat_financier": resultat_financier,
+        "resultat_avant_impot": rcai,
+        "resultat_exceptionnel": resultat_exceptionnel,
+        "participation_impots": participation_impots,
+        "resultat_net": resultat_net,
+    }
+
+
 # ---------------------------------------------------------------------------
 # BILAN
 # ---------------------------------------------------------------------------
@@ -330,20 +393,10 @@ def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwarg
         logger.error("CR incohérent : produits-charges=%s != résultat=%s",
                      total_produits - total_charges, resultat)
 
-    # Soldes intermédiaires de gestion (SIG) simplifiés mais conformes
-    ventes = _sum_prefix(balances, ("70",))
-    ventes = q2(-ventes)  # classe 7 => solde créditeur négatif
-    achats_rev = _sum_prefix(balances, ("607", "601", "603"))  # achats de marchandises/matières
-    marge_brute = q2(ventes - achats_rev)
-    production_achat = _sum_prefix(balances, ("61", "62", "606", "625", "626", "627"))
-    valeur_ajoutee = q2(marge_brute - production_achat)
-    masse_salariale = _sum_prefix(balances, ("64",))
-    excedent_brut_exploitation = q2(valeur_ajoutee - masse_salariale)
-    dotations = _sum_prefix(balances, ("68",))
-    resultat_exploitation = q2(excedent_brut_exploitation - dotations)
-    financier = _sum_prefix(balances, ("66",)) - _sum_prefix(balances, ("76",))
-    exceptionnel = _sum_prefix(balances, ("67",)) - _sum_prefix(balances, ("77",))
-    resultat_avant_impot = q2(resultat_exploitation - financier - exceptionnel)
+    sig = compute_sig(balances)
+    if sig["resultat_net"] != resultat:  # ne doit jamais arriver (cascade exhaustive)
+        logger.error("SIG incohérents : résultat SIG=%s != résultat=%s",
+                     sig["resultat_net"], resultat)
 
     taux_marge_nette = (
         q2(resultat / total_produits * 100) if total_produits != ZERO else ZERO
@@ -360,16 +413,6 @@ def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwarg
         "total_produits": _fmt(total_produits),
         "resultat": _fmt(resultat),
         "benefice": resultat >= ZERO,
-        "sig_detaillee": {
-            "ventes_ht": _fmt(ventes),
-            "marge_brute": _fmt(marge_brute),
-            "valeur_ajoutee": _fmt(valeur_ajoutee),
-            "masse_salariale": _fmt(masse_salariale),
-            "excedent_brut_exploitation": _fmt(excedent_brut_exploitation),
-            "resultat_exploitation": _fmt(resultat_exploitation),
-            "resultat_financier": _fmt(-financier),
-            "resultat_exceptionnel": _fmt(-exceptionnel),
-            "resultat_avant_impot": _fmt(resultat_avant_impot),
-        },
+        "sig_detaillee": {k: _fmt(v) for k, v in sig.items()},
         "taux_marge_nette": f"{taux_marge_nette:.2f}",
     }

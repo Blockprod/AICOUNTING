@@ -95,11 +95,13 @@
   <tbody>
     {% for row in [
         ("Chiffre d'affaires", _sig.get('ventes_ht')),
-        ('Marge brute', _sig.get('marge_brute')),
+        ('Marge commerciale', _sig.get('marge_commerciale', _sig.get('marge_brute'))),
+        ("Production de l'exercice", _sig.get('production_exercice')),
         ('Valeur ajoutée', _sig.get('valeur_ajoutee')),
         ("Excédent brut d'exploitation", _sig.get('excedent_brut_exploitation')),
         ("Résultat d'exploitation", _sig.get('resultat_exploitation')),
         ('Résultat financier', _sig.get('resultat_financier')),
+        ('Résultat courant avant impôts', _sig.get('resultat_avant_impot')),
         ('Résultat exceptionnel', _sig.get('resultat_exceptionnel'))] %}
       {% if row[1] is not none and (row[1] | string) != '' %}
       <tr><td class="item">{{ row[0] }}</td><td class="numeric">{{ eur(row[1]) }} €</td></tr>

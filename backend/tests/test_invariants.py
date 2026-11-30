@@ -146,6 +146,48 @@ def test_resultat_unique(name):
     assert D(bilan["resultat_net"]) == attendu
 
 
+@pytest.mark.parametrize("name", list(ALL))
+def test_sig_aboutissent_au_resultat_net(name):
+    """S4.4 : la cascade des SIG reprend chaque compte 6/7 une seule fois."""
+    cr = generate_income_statement(_engine(ALL[name]["entries"]))
+    assert D(cr["sig_detaillee"]["resultat_net"]) == ALL[name]["resultat"]
+
+
+def test_sig_cascade_standard():
+    """Valeurs attendues des SIG sur un jeu couvrant chaque niveau."""
+    eng = _engine([
+        ("2025-01-10", [("512", "D", "1000"), ("707", "C", "1000")]),   # ventes marchandises
+        ("2025-01-11", [("607", "D", "600"), ("512", "C", "600")]),     # achats marchandises
+        ("2025-01-12", [("512", "D", "3000"), ("706", "C", "3000")]),   # prestations
+        ("2025-01-13", [("6061", "D", "200"), ("512", "C", "200")]),    # consommation tiers
+        ("2025-01-14", [("622", "D", "300"), ("512", "C", "300")]),     # honoraires
+        ("2025-01-15", [("512", "D", "100"), ("74", "C", "100")]),      # subvention
+        ("2025-01-16", [("635", "D", "50"), ("512", "C", "50")]),       # impôts et taxes
+        ("2025-01-17", [("641", "D", "1000"), ("512", "C", "1000")]),   # personnel
+        ("2025-12-31", [("6811", "D", "400"), ("28183", "C", "400")]),  # dotation
+        ("2025-03-01", [("661", "D", "30"), ("512", "C", "30")]),       # intérêts
+        ("2025-03-02", [("512", "D", "20"), ("768", "C", "20")]),       # produits financiers
+        ("2025-04-01", [("671", "D", "10"), ("512", "C", "10")]),       # pénalité
+        ("2025-12-31", [("695", "D", "100"), ("444", "C", "100")]),     # IS
+    ])
+    sig = generate_income_statement(eng)["sig_detaillee"]
+    expected = {
+        "ventes_ht": "4000.00",
+        "marge_commerciale": "400.00",          # 1000 - 600
+        "production_exercice": "3000.00",
+        "consommations_tiers": "500.00",        # 200 + 300
+        "valeur_ajoutee": "2900.00",            # 400 + 3000 - 500
+        "excedent_brut_exploitation": "1950.00",  # 2900 + 100 - 50 - 1000
+        "resultat_exploitation": "1550.00",     # - 400
+        "resultat_financier": "-10.00",         # 20 - 30
+        "resultat_avant_impot": "1540.00",
+        "resultat_exceptionnel": "-10.00",
+        "participation_impots": "100.00",
+        "resultat_net": "1430.00",
+    }
+    assert {k: sig[k] for k in expected} == expected
+
+
 # ---------------------------------------------------------------------------
 # 3. Bilan : totaux exacts, aucun poste négatif, comptes correcteurs déduits
 # ---------------------------------------------------------------------------
