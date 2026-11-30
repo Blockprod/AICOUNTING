@@ -214,12 +214,20 @@ def render_confidentialite(company: Optional[dict] = None,
 # leur classe obligatoire ici ; tout le reste est stylé en `style=""` inline.
 # LIMITATION CONNUE : Chromium peut ne pas rendre une image data-URI dans le
 # headerTemplate selon les versions/builds — la dégradation acceptée est alors
-# un en-tête texte répété, le logo restant visible sur la page 1 via le bloc
+# un en-tête texte répété, le logo restant visible à l'écran via le bloc
 # brandé injecté dans le corps des templates Jinja (company.logo_data_uri).
 # ---------------------------------------------------------------------------
+# EXIGENCE PROPRIÉTAIRE : l'en-tête de page du PDF = LOGO + NOM DE LA SOCIÉTÉ
+# UNIQUEMENT (aucune adresse, ville, RCS, SIRET, TVA, capital, mention
+# « Document INPI — dépôt légal »), répété sur CHAQUE page. Le pied de page est
+# unique : société à gauche, pagination « Page N/M » à droite.
+# Police : Arial/Helvetica (jamais Inter : absente sous Windows -> synthetic
+# bold et mots cassés à l'impression).
+# ---------------------------------------------------------------------------
 
-_BRAND_FONT = ("font-family:'Inter',-apple-system,BlinkMacSystemFont,"
-               "'Segoe UI',system-ui,sans-serif;")
+_BRAND_FONT = "font-family:Arial,Helvetica,sans-serif;"
+_BRAND_NAVY = "#1e3a8a"
+_BRAND_GREY = "#6b7280"
 
 
 def _esc(value: object) -> str:
@@ -237,52 +245,58 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
           "css_weasyprint":  str,  # bloc <style> @page margin-boxes
         }
     Retourne None si aucune info société significative (comportement actuel).
+
+    EN-TÊTE MINIMAL (exigence propriétaire) : logo + nom de la société
+    UNIQUEMENT — aucune adresse, ville, RCS, SIRET, TVA, capital ni mention
+    « Document INPI — dépôt légal ». PIED DE PAGE UNIQUE : nom à gauche,
+    « Page N / M » à droite. Police Arial/Helvetica (jamais Inter : absente
+    sous Windows -> synthetic bold + mots cassés à l'impression).
     """
     c = {**DEFAULT_COMPANY, **(company or {})}
     if not any(str(c.get(k, "")).strip() for k in ("name", "logo_data_uri", "rcs", "siret")):
         return None
 
     name = _esc(c.get("name") or "Société")
-    legal_form = _esc(c.get("legal_form") or "")
-    capital = _esc(c.get("capital") or "—")
-    address = _esc(c.get("address") or "")
-    city = _esc(c.get("city") or "")
-    rcs = _esc(c.get("rcs") or "—")
-    siret = _esc(c.get("siret") or "—")
     logo = str(c.get("logo_data_uri") or "").strip()
     # Data URI valide uniquement (on n'injecte jamais une URL externe).
     logo_ok = logo.startswith("data:image/") and len(logo) <= 1_500_000
 
-    coords = " · ".join(x for x in (legal_form, f"capital {capital} €" if capital != "—" else "",
-                                    address, city) if x)
-    img_html = (f"<img src=\"{logo}\" style=\"height:36px;width:auto;"
-                f"margin-right:10px;vertical-align:middle;background:#ffffff;"
-                f"padding:4px;border-radius:4px;\" />"
+    # --- headerTemplate Chromium : LOGO + NOM, RIEN D'AUTRE, styles INLINE ---
+    img_html = (f'<img src="{logo}" alt="" style="height:26px;width:auto;'
+                f'display:block;margin-right:10px;vertical-align:middle;'
+                f'background:#ffffff;" />'
                 if logo_ok else "")
+    # ⚠️ Marge latérale en `margin` sur un conteneur largeur intrinsèque, JAMAIS
+    # en `padding` sur un div width:100% : Chromium centre le contenu du
+    # headerTemplate dans sa bande avec body margin:0 → un bloc plein largeur
+    # déborde et ses bords (logo à gauche, nom) sont ROGNÉS à l'impression.
     header_chromium = (
+        # body margin:0 : reset du margin navigateur par défaut dans le
+        # template sinon l'en-tête est rogné/décalé à l'impression.
+        '<body style="margin:0;padding:0;">'
         "<div style=\"" + _BRAND_FONT +
-        "display:flex;align-items:center;justify-content:space-between;"
-        "width:100%;padding:0 15mm;font-size:8pt;color:#1e3a8a;"
-        "border-bottom:1px solid #c7d2fe;\">"
-        f"<div style=\"display:flex;align-items:center;\">{img_html}"
-        f"<div><div style=\"font-weight:700;font-size:10pt;\">{name}</div>"
-        f"<div style=\"font-size:7.5pt;color:#555;\">{coords}</div></div></div>"
-        f"<div style=\"font-size:7.5pt;color:#555;\">Document INPI — dépôt légal</div>"
-        "</div>"
+        "display:inline-flex;align-items:center;margin:0 12mm;"
+        "font-size:13pt;color:#1e3a8a;letter-spacing:normal;white-space:nowrap;\">"
+        f"{img_html}"
+        '<span style="font-weight:700;font-size:13pt;color:#1e3a8a;'
+        f'letter-spacing:normal;">{name}</span>'
+        "</div></body>"
     )
+
+    # --- footerTemplate Chromium : pied UNIQUE, 8pt gris, pagination à droite --
+    # ⚠️ Chromium/Playwright impose un body margin:8px par défaut dans le
+    # footerTemplate ; sans reset inline, la bordure et les pages sont
+    # rognées sur ~8px → débordements/pagination cassée. D'où margin:0 +
+    # largeur fixe explicite (jamais width:100% + padding).
     footer_chromium = (
-        # Pied de page DISCRET — spec cabinet : fine bordure supérieure grise,
-        # texte gris 8pt, société à gauche / pagination à droite.
-        # ⚠️ Chromium/Playwright impose un body margin:8px par défaut dans le
-        # footerTemplate ; sans reset inline, la bordure et les pages sont
-        # rognées sur ~8px → débordements/pagination cassée. D'où margin:0.
-        "<body style=\"margin:0;padding:0;\">"
+        '<body style="margin:0;padding:0;">'
         "<div style=\"" + _BRAND_FONT +
-        "width:100%;box-sizing:border-box;"
-        "padding:10px 30px;font-size:8pt;color:#6b7280;"
+        "box-sizing:border-box;width:186mm;margin:0 auto;"
+        "padding:4px 0;font-size:8pt;color:#6b7280;"
+        "letter-spacing:normal;"
         "border-top:1px solid #e5e7eb;"
         "display:flex;justify-content:space-between;align-items:center;\">"
-        f"<div>{name} — {legal_form}</div>"
+        f"<div>{name}</div>"
         "<div>Page <span class=\"pageNumber\"></span> / "
         "<span class=\"totalPages\"></span></div>"
         "</div></body>"
@@ -290,26 +304,28 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
 
     # --- WeasyPrint : @page margin boxes (@top-center / @bottom-center) ---
     # En content:, url(data-URI) est mal supporté par WeasyPrint dans les
-    # margin boxes -> repli DOCUMENTAIRE : nom + coordonnées en texte (le logo
-    # reste visible sur la page 1, injecté dans le corps par les templates).
-    top_text = f"{name} — {coords}" if coords else name
+    # margin boxes -> repli DOCUMENTAIRE : NOM SEUL en texte (le logo reste
+    # visible dans le corps via le bloc .flow-brand des templates Jinja).
     # content: chaînes + counters concaténés (syntaxe CSS : "…" counter(page) …).
     css_weasyprint = (
         "@page {\n"
         "  size: A4 portrait;\n"
-        "  margin-top: 25mm;\n"
-        "  margin-bottom: 20mm;\n"
+        "  margin-top: 24mm;\n"
+        "  margin-bottom: 15mm;\n"
+        "  margin-left: 12mm;\n"
+        "  margin-right: 12mm;\n"
         "  @top-center {\n"
-        f"    content: \"{top_text}\";\n"
-        "    font-family: 'Inter', 'Segoe UI', Arial, sans-serif;\n"
-        "    font-size: 8.5pt; color: #1e3a8a; font-weight: 600;\n"
-        "    border-bottom: 1px solid #c7d2fe; width: 100%; padding-bottom: 2mm;\n"
-        "    vertical-align: bottom;\n"
+        f"    content: \"{name}\";\n"
+        "    font-family: Arial, Helvetica, sans-serif;\n"
+        "    font-size: 13pt; color: #1e3a8a; font-weight: 700;\n"
+        "    letter-spacing: normal;\n"
+        "    width: 100%; vertical-align: bottom;\n"
         "  }\n"
         "  @bottom-center {\n"
-        f"    content: \"{name} — {legal_form} — Page \" counter(page) \" / \" counter(pages);\n"
-        "    font-family: 'Inter', 'Segoe UI', Arial, sans-serif;\n"
+        f"    content: \"{name} — Page \" counter(page) \" / \" counter(pages);\n"
+        "    font-family: Arial, Helvetica, sans-serif;\n"
         "    font-size: 8pt; color: #6b7280;\n"
+        "    letter-spacing: normal;\n"
         "    border-top: 1px solid #e5e7eb; width: 100%; padding-top: 1.5mm;\n"
         "    vertical-align: top;\n"
         "  }\n"
@@ -331,8 +347,8 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
 
     brand : dict build_brand() optionnel — en-tête/pied « page patron » répétés
     sur chaque page (headerTemplate/footerTemplate Chromium, @page margin boxes
-    WeasyPrint). brand=None => comportement STRICTEMENT inchangé (marges
-    historiques 12mm, aucun template d'en-tête/pied, aucun CSS injecté).
+    WeasyPrint). brand=None => brand par défaut (DEFAULT_COMPANY) : tout PDF
+    produit est brandé (en-tête logo+nom, pied Page N/M), comme en production.
 
     1. WeasyPrint (rendu préféré, pixel-perfect) — mais il exige les
        bibliothèques système GTK3/Pango (libgobject-2.0-0, libpango…),
@@ -359,35 +375,9 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
     sont indisponibles (cas géré en 503 par la route FastAPI).
     """
     if brand is None:
-        # --- Comportement actuel STRICTEMENT inchangé (régression tests) ---
-        try:
-            from weasyprint import HTML          # rendu préféré (pixel-perfect)
-            pdf_bytes = HTML(string=html).write_pdf()
-            logger.info("PDF généré via WeasyPrint (%d octets)", len(pdf_bytes))
-            return pdf_bytes
-        except (OSError, ImportError, RuntimeError) as exc:
-            logger.warning("WeasyPrint indisponible (%s) — repli Chromium (Playwright)", exc)
-        try:
-            from playwright.sync_api import sync_playwright
-            with sync_playwright() as p:
-                browser = p.chromium.launch()
-                try:
-                    page = browser.new_page()
-                    page.set_content(html, wait_until="networkidle")
-                    pdf = page.pdf(
-                        format="A4",
-                        print_background=True,
-                        margin={"top": "12mm", "bottom": "12mm",
-                                "left": "10mm", "right": "10mm"},
-                    )
-                finally:
-                    browser.close()
-            if pdf:
-                logger.info("PDF généré via Chromium/Playwright (%d octets)", len(pdf))
-                return pdf
-        except Exception as exc:
-            logger.error("Échec Playwright/Chromium : %s", exc)
-        raise RuntimeError("Aucun moteur PDF disponible (ni weasyprint ni chromium)")
+        # brand=None → brand par défaut (DEFAULT_COMPANY) : tout PDF produit
+        # est brandé (en-tête logo+nom, pied Page N/M), comme en production.
+        brand = build_brand(DEFAULT_COMPANY)
 
     # --- Branding « page patron » : en-tête/pied répétés sur chaque page ---
     # WeasyPrint : injection du bloc @page (margin boxes) dans <head>.
@@ -401,11 +391,10 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
         logger.warning("WeasyPrint indisponible (%s) — repli Chromium brandé", exc)
 
     # Chromium/Playwright : headerTemplate/footerTemplate (styles INLINE
-    # obligatoires) + marges PREMIUM calées sur la charte « cabinet » :
-    #   top 25mm    -> espace pour l'en-tête brandé répété (et bandeau
-    #                 dégradé de page 1 tiré au bord via negative margins),
-    #   bottom 20mm -> pied de page discret,
-    #   left/right 15mm -> respiration latérale aérée.
+    # obligatoires) + marges calées sur la charte « cartes » (§2) :
+    #   top 24mm     -> espace pour l'en-tête brandé logo+nom répété,
+    #   bottom 15mm  -> pied de page unique (« Page N / M »),
+    #   left/right 12mm -> respiration latérale.
     # Sans ces marges, Chromium ROGNNE l'en-tête et le pied de page.
     try:
         from playwright.sync_api import sync_playwright
@@ -422,10 +411,10 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
                     display_header_footer=bool(
                         brand.get("header_chromium") or brand.get("footer_chromium")),
                     margin={
-                        "top": "25mm",     # espace pour l'en-tête premium
-                        "bottom": "20mm",  # espace pour le pied de page
-                        "left": "15mm",
-                        "right": "15mm",
+                        "top": "24mm",     # espace pour l'en-tête logo + nom
+                        "bottom": "15mm",  # espace pour le pied « Page N/M »
+                        "left": "12mm",
+                        "right": "12mm",
                     },
                 )
             finally:

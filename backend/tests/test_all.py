@@ -991,3 +991,103 @@ class TestPersistenceSQLite:
         # Le compteur suit le max des numeros -> pas de collision ensuite
         new = engine.create_double_entry("607", "512", Decimal("10.00"), date="2025-03-03")
         assert new.numero > 1
+
+
+# ===================================================================
+# 9. IMPRESSION PDF : EN-TÊTE MINIMAL, PIED UNIQUE, TYPO SANS ARTÉFACTS
+#    (AJOUTS uniquement — aucun test existant modifié)
+# ===================================================================
+class TestPrintQuality:
+    """Exigence propriétaire : en-tête de page PDF = logo + nom UNIQUEMENT,
+    pied de page unique « Page N/M », aucun mot cassé (police Arial, pas
+    d'Inter / synthetic bold), aucune ligne de footer in-flow."""
+
+    LOGO = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf"
+            "FcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    COMPANY = {
+        "name": "MA SOCIETE TEST", "legal_form": "SAS", "capital": "5000.00",
+        "address": "24 rue du Faubourg Saint-Honoré", "city": "Lyon",
+        "rcs": "B 555 111 222", "siret": "55511122200033",
+        "vat_number": "FR12345678901", "manager": "Mme Dupont",
+        "logo_data_uri": LOGO,
+    }
+
+    @staticmethod
+    def _bilan():
+        eng = AccountingEngine()
+        eng.create_double_entry("512", "101", Decimal("20000.00"), date="2025-01-05")
+        eng.create_double_entry("607", "512", Decimal("3500.00"), date="2025-02-10")
+        return generate_balance_sheet(eng)
+
+    # ------------------------------------------------------------------
+    def test_header_minimal(self):
+        """Le HTML rendu (.flow-brand) ne contient NI TVA, NI adresse, NI SIRET ;
+        il contient bien le logo en data-URI."""
+        html = render_bilan(self._bilan(), self.COMPANY)
+        assert "N° TVA intracommunautaire" not in html
+        assert "N TVA" not in html
+        assert self.COMPANY["address"] not in html
+        assert self.COMPANY["siret"] not in html
+        assert self.COMPANY["rcs"] not in html
+        assert self.COMPANY["vat_number"] not in html
+        # Bloc brandé écran : logo data-URI + nom société
+        assert 'class="flow-brand"' in html
+        assert self.LOGO in html
+        assert self.COMPANY["name"] in html
+
+    def test_build_brand_en_tete_sans_coordonnees(self):
+        """build_brand : header_chromium = logo + nom, rien d'autre."""
+        from app.services.inpi_documents import build_brand
+        b = build_brand(self.COMPANY)
+        assert b is not None
+        h = b["header_chromium"]
+        for forbidden in (self.COMPANY["address"], self.COMPANY["siret"],
+                          self.COMPANY["rcs"], self.COMPANY["vat_number"],
+                          "Document INPI", "dépôt légal", "Inter"):
+            assert forbidden not in h, f"en-tête PDF doit être minimal : {forbidden!r}"
+        assert self.LOGO in h and 'height:26px' in h
+        assert self.COMPANY["name"] in h
+
+    def test_footer_unique(self):
+        """AUCUNE ligne de footer in-flow dans le HTML rendu (le pied unique
+        est le footerTemplate Chromium)."""
+        for html in (render_bilan(self._bilan(), self.COMPANY),
+                     render_compte_resultat(generate_income_statement(AccountingEngine()),
+                                            self.COMPANY),
+                     render_pv_ag(self._bilan(), {}, self.COMPANY),
+                     render_confidentialite(self.COMPANY)):
+            assert "Document INPI — dépôt légal" not in html
+            assert "doc-footer" not in html
+
+    def test_typo_aria_non_inter(self):
+        """Police Arial/Helvetica (pas Inter) + letter-spacing neutralisé."""
+        html = render_bilan(self._bilan(), self.COMPANY)
+        assert "Arial, Helvetica, sans-serif" in html
+        assert "Inter" not in html
+        assert "letter-spacing: normal !important" in html
+        assert "justify" not in html.replace("justify-content", "")
+
+    def test_pdf_mots_intacts(self):
+        """Texte extrait du PDF : aucun mot cassé (« Ca p ital », « T O TAL »,
+        « char g es ») — preuve que la typo est rendue avec une vraie police."""
+        from app.services.inpi_documents import html_to_pdf
+        html = render_bilan(self._bilan(), self.COMPANY)
+        try:
+            pdf = html_to_pdf(html, brand=None)
+        except RuntimeError:
+            pytest.skip("Aucun moteur PDF disponible (ni weasyprint ni chromium)")
+        assert pdf.startswith(b"%PDF")
+        text = None
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(pdf))
+            text = "\n".join((pg.extract_text() or "") for pg in reader.pages)
+        except ImportError:
+            pytest.skip("pypdf indisponible — extraction texte impossible")
+        assert text is not None
+        compact = re.sub(r"[ \t]{2,}", " ", text)
+        for broken in ("Ca p ital", "T O TAL", "char g es", "T O TAL PA SS IF"):
+            assert broken not in compact, f"mot cassé détecté dans le PDF : {broken!r}"
+        # Les libellés réels sont intacts (aucune lettre isolée parasite)
+        assert re.search(r"TOTAL\s+ACTIF", text), "'TOTAL ACTIF' introuvable intact"
+        assert "CAPITAL" in text.replace(" ", "").upper() or "BILAN" in text.upper()
