@@ -733,10 +733,14 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
 
     to_post: list[dict] = []
     corrected = rejected = 0
+    errors: list[dict] = []
     for item in request.transactions:
         tx = by_id.get(item.id)
         if tx is None or not item.validated:
             rejected += 1
+            errors.append({"id": item.id, "raison": (
+                "transaction introuvable dans la source" if tx is None
+                else "non validée par l'utilisateur")})
             continue
         if item.compte_pcg:
             tx = {**tx, "compte_pcg": item.compte_pcg}
@@ -771,11 +775,22 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
     except Exception as exc:
         logger.warning("Persistance journal ignorée : %s", exc)
 
+    # Rejets du moteur (compte invalide, opération soldée, montant nul…) :
+    # jusqu'ici silencieux côté client, désormais détaillés par transaction.
+    stats = getattr(engine, "last_import", {}) or {}
+    engine_rejects = list(stats.get("rejets", []))
+    errors.extend(engine_rejects)
+    rejected += len(engine_rejects)
+
     return JSONResponse({
-        "status": "success",
+        "status": "success" if not errors else "partial",
         "entries_created": len(entries),
         "compte_corrected": corrected,
         "rejected": rejected,
+        "errors": errors,
+        "invalid_accounts": int(stats.get("nb_comptes_invalides", 0)),
+        "skipped": int(stats.get("nb_soulees", 0)) + int(stats.get("nb_ignorees", 0)),
+        "netted": int(stats.get("nb_ambigues", 0)),
         "journal_balanced": all(e.is_balanced() for e in entries),
         "total_entries_in_journal": len(engine.entries),
         "persistence": persistence,

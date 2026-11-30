@@ -95,17 +95,31 @@ export interface ValidateRequest {
   }>;
 }
 
+/** Transaction non comptabilisée par POST /api/v1/transactions/validate. */
 export interface ValidationErrorItem {
   id: number;
-  erreur: string;
+  raison: string;
 }
 
+/**
+ * Réponse de POST /api/v1/transactions/validate — miroir EXACT de
+ * backend/app/main.py::validate_transactions (contrat vérifié par
+ * backend/tests/test_api_contract.py).
+ */
 export interface ValidateResponse {
-  status: string;
-  nb_validees: number;
-  nb_rejetees: number;
-  ecritures: Array<Record<string, unknown>>;
-  erreurs: ValidationErrorItem[];
+  status: "success" | "partial" | "warning";
+  entries_created: number;
+  compte_corrected: number;
+  rejected: number;
+  errors: ValidationErrorItem[];
+  invalid_accounts: number;
+  skipped: number;
+  netted: number;
+  journal_balanced: boolean;
+  total_entries_in_journal: number;
+  /** "memory_only" : écritures NON enregistrées en base (perdues au redémarrage). */
+  persistence: "persisted" | "memory_only";
+  warning?: string;
 }
 
 /** Compte PCG pour l'autocomplétion */

@@ -202,6 +202,8 @@ class AccountingEngine:
         # Compteurs d'import (observabilité / diagnostic des rejets silencieux)
         self.import_stats = {"nb_lues": 0, "nb_ecritures": 0, "nb_ambigues": 0,
                              "nb_soulees": 0, "nb_comptes_invalides": 0}
+        # Statistiques et rejets du DERNIER appel à import_transactions().
+        self.last_import: dict = {}
         logger.info("AccountingEngine initialisé (moteur déterministe, sans LLM)")
 
     # ------------------------------------------------------------------
@@ -362,14 +364,29 @@ class AccountingEngine:
         Les comptes de tiers/banque (classes 1,2,4,5) ne sont pas TVA-és.
         """
         entries: list[JournalEntry] = []
+        # Statistiques de CET appel (en plus du cumul self.import_stats) et
+        # motifs de rejet par transaction, renvoyés au client par l'API.
+        self.last_import = {"nb_lues": 0, "nb_ecritures": 0, "nb_ambigues": 0,
+                            "nb_soulees": 0, "nb_comptes_invalides": 0,
+                            "nb_ignorees": 0, "rejets": []}
+
+        def _count(key: str) -> None:
+            self.import_stats[key] = self.import_stats.get(key, 0) + 1
+            self.last_import[key] += 1
+
+        def _reject(tx: dict, key: str, raison: str) -> None:
+            _count(key)
+            self.last_import["rejets"].append({"id": tx.get("id"), "raison": raison})
+
         for tx in transactions:
-            self.import_stats["nb_lues"] += 1
+            _count("nb_lues")
             try:
                 compte = validate_account(str(tx.get("compte_pcg") or "").strip() or "607")
             except InvalidAccountError:
                 logger.warning("Compte PCG invalide (%r) — transaction #%s ignorée",
                                tx.get("compte_pcg"), tx.get("id"))
-                self.import_stats["nb_comptes_invalides"] += 1
+                _reject(tx, "nb_comptes_invalides",
+                        f"compte PCG invalide : {tx.get('compte_pcg')!r}")
                 continue
             debit = q2(tx.get("debit", 0) or 0)
             credit = q2(tx.get("credit", 0) or 0)
@@ -380,14 +397,14 @@ class AccountingEngine:
             if debit > ZERO and credit > ZERO:
                 # Cas ambigu : on retient le flux net, sens majoritaire
                 if debit != credit:
-                    self.import_stats["nb_ambigues"] += 1
+                    _count("nb_ambigues")
                     if debit > credit:
                         debit, credit = q2(debit - credit), ZERO
                     else:
                         debit, credit = ZERO, q2(credit - debit)
                 else:
                     logger.warning("Transaction soldée D=C ignorée (id=%s)", tx.get("id"))
-                    self.import_stats["nb_soulees"] += 1
+                    _reject(tx, "nb_soulees", "débit et crédit égaux (opération soldée)")
                     continue
 
             if debit > ZERO and credit == ZERO:
@@ -426,11 +443,12 @@ class AccountingEngine:
                     ]
             else:
                 logger.warning("Transaction ignorée (débit/crédit invalides) : id=%s", tx.get("id"))
+                _reject(tx, "nb_ignorees", "montant nul ou invalide")
                 continue
 
             entries.append(self.add_lines(lines, date=d_date, libelle=libelle,
                                           piece=str(tx.get("piece", "")) or f"CSV-{tx.get('id', self._counter)}"))
-            self.import_stats["nb_ecritures"] += 1
+            _count("nb_ecritures")
         logger.info("%d écriture(s) générée(s) depuis les transactions bancaires | stats=%s",
                     len(entries), self.import_stats)
         return entries
