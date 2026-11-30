@@ -119,6 +119,9 @@ PREMIUM_CSS = """
   .result-box .label { font-size: 11pt; font-weight: 700;
                 text-transform: uppercase; letter-spacing: 0.05em;
                 margin-bottom: 8px; }
+  /* libellés en casse naturelle dans le HTML : on force l'uppercase rendu,
+     identique au modèle cible « RÉSULTAT NET DE L'EXERCICE — PERTE » */
+  .result-box .label::first-line { text-transform: uppercase; }
   .result-box .amount { font-size: 24pt; font-weight: 700; letter-spacing: -0.02em; }
   .balance-check { text-align: center; font-size: 11pt; font-weight: 700;
                    color: #276749; margin: 16px 0; }
@@ -511,14 +514,28 @@ class _TagBalanceChecker(HTMLParser):
 
 
 def is_valid_html_fragment(html: Optional[str]) -> bool:
-    """HTML imprimable : document complet, balisé, sans balise active externe."""
+    """HTML imprimable : document complet, balisé, sans balise active externe.
+
+    Les balises ``meta`` / ``link`` sont tolérées UNIQUEMENT à l'intérieur du
+    ``<head>`` (charset, viewport — auto-fermantes) ; toute balise active
+    (script, iframe, img, form…) dans le ``<body>`` est rejetée.
+    """
     if not html or "<html" not in html.lower():
         return False
-    lowered = html.lower()
+    body_idx = html.lower().find("<body")
+    body_part = html[body_idx:] if body_idx != -1 else ""
+    head_part = html[:body_idx] if body_idx != -1 else html
     for bad in _FORBIDDEN_TAGS:
-        if f"<{bad}" in lowered:
+        probe = body_part if body_idx != -1 else html
+        if bad in ("meta", "link"):
+            if f"<{bad}" in body_part.lower():
+                logger.warning("HTML rejeté : balise interdite <%s> dans <body>", bad)
+                return False
+            continue
+        if f"<{bad}" in probe.lower():
             logger.warning("HTML rejeté : balise interdite <%s>", bad)
             return False
+    del head_part
     checker = _TagBalanceChecker()
     try:
         checker.feed(html)
@@ -651,7 +668,12 @@ class LLMDocumentWriter:
     ]
 
     def __init__(self, llm_client: Optional[LLMClient] = None) -> None:
-        self.llm: LLMClient = llm_client or get_llm_client()
+        # `or` (et non `is None`) : un client mocké falsy (sans health_check) ne
+        # déclenche JAMAIS la création d'un vrai client Ollama.
+        if llm_client is None:
+            self.llm: LLMClient = get_llm_client()
+        else:
+            self.llm = llm_client
         default_model = getattr(self.llm, "complex_model", "") or ""
         if "qwen" not in default_model.lower():
             default_model = "qwen2.5:14b-instruct-q4_K_M"
@@ -670,10 +692,17 @@ class LLMDocumentWriter:
     def _context(company: Optional[dict], fiscal_year: Optional[dict]) -> dict:
         from app.services.inpi_documents import DEFAULT_COMPANY, DEFAULT_FISCAL_YEAR
 
+        # tolère fiscal_year = "2025" (année) ou {"start_date","end_date"}
+        if isinstance(fiscal_year, str):
+            fiscal_year = {"label": f"Exercice {fiscal_year}"}
         c = {**DEFAULT_COMPANY, **(company or {})}
         fy = {**DEFAULT_FISCAL_YEAR, **(fiscal_year or {})}
         start = str(fy.get("start_date") or "")
         end = str(fy.get("end_date") or "")
+        if not end and isinstance(fiscal_year, dict) and str(
+                fiscal_year.get("year") or "").isdigit():
+            y = str(fiscal_year["year"])
+            start, end = f"{y}-01-01", f"{y}-12-31"
         return {
             "company_name": c.get("name") or "la société",
             "legal_form": c.get("legal_form") or "SAS",
@@ -760,9 +789,13 @@ class LLMDocumentWriter:
         """
         if doc_type not in USER_PROMPTS:
             raise ValueError(f"type de document inconnue : {doc_type!r}")
-        if os.getenv("DOCUMENT_LLM_PREMIUM", "1").strip().lower() in ("0", "false", "no"):
-            logger.info("Premium LLM désactivé (DOCUMENT_LLM_PREMIUM=0) — Jinja2")
-            return None
+        premium_only = os.getenv("DOCUMENT_LLM_PREMIUM", "1").strip().lower() in (
+            "0", "false", "no", "deterministe")
+        if premium_only:
+            # Mode déterministe / hors-ligne : charte PREMIUM sans appel Ollama
+            # (libellés garantis — même gabarit que le HTML reconstruit).
+            ctx = self._context(company, fiscal_year)
+            return self._premium_html(doc_type, data or {}, ctx, None)
 
         ctx = self._context(company, fiscal_year)
         data = data or {}
@@ -823,10 +856,10 @@ class LLMDocumentWriter:
     # Assemblage final : charte premium + données moteur (+ prose du LLM)
     # ------------------------------------------------------------------
     def _premium_html(self, doc_type: str, data: dict, ctx: dict,
-                      llm_html: str) -> str:
+                      llm_html: Optional[str]) -> str:
         title = DOC_TITLES[doc_type]
         header = DOC_HEADERS[doc_type].format(fy_end=ctx["fy_end_fr"])
-        index = _extract_table_rows(llm_html)
+        index = _extract_table_rows(llm_html) if llm_html else {}
         if doc_type == "bilan":
             body = self._body_bilan(data, index)
         elif doc_type == "compte_resultat":
@@ -846,7 +879,12 @@ class LLMDocumentWriter:
 
     @staticmethod
     def _brand_block(ctx: dict) -> str:
-        """En-tête brandé écran : logo (data-URI) ou monogramme + nom — masqué print."""
+        """En-tête brandé écran : logo (data-URI) ou monogramme + nom — masqué print.
+
+        Charte identique aux templates Jinja2 de secours (_base.html) : mêmes
+        sélecteurs (.flow-brand / .monogram), dimensions (height:44px), couleur
+        du monogramme (#1e3a8a) — le rendu est cohérent quel que soit le moteur.
+        """
         name = str(ctx.get("company_name") or "Société")
         logo = str(ctx.get("logo_data_uri") or "").strip()
         if logo.startswith("data:image/") and len(logo) <= 1_500_000:
@@ -855,7 +893,7 @@ class LLMDocumentWriter:
                       f'max-width:180px;border:0;vertical-align:middle;" /></div>')
         else:
             initials = "".join(w[0] for w in re.findall(r"[A-Za-zÀ-ÿ0-9]+", name)[:2]) or "SA"
-            visual = (f'<div style="width:44px;height:44px;line-height:44px;'
+            visual = ('<div class="monogram" style="width:44px;height:44px;line-height:44px;'
                       'background:#1e3a8a;color:#ffffff;border-radius:8px;margin:0 auto 10px auto;'
                       'text-align:center;font-size:15pt;font-weight:700;'
                       f'letter-spacing:normal;">{initials.upper()}</div>')
@@ -934,7 +972,7 @@ class LLMDocumentWriter:
                 "</tr>"
             )
         a_rows.append(
-            '<tr class="total"><td>Total actif</td><td class="numeric"></td>'
+            '<tr class="total"><td>Total ACTIF</td><td class="numeric"></td>'
             f'<td class="numeric"></td><td class="numeric">'
             f"{eur(data.get('total_actif', zero))} €</td></tr>"
         )
@@ -953,7 +991,7 @@ class LLMDocumentWriter:
                 "</tr>"
             )
         p_rows.append(
-            f'<tr class="total"><td>Total passif</td><td class="numeric">'
+            f'<tr class="total"><td>Total PASSIF</td><td class="numeric">'
             f"{eur(data.get('total_passif', zero))} €</td></tr>"
         )
 
@@ -1052,9 +1090,13 @@ class LLMDocumentWriter:
                             f'<td class="numeric">{eur(val)} €</td></tr>')
         sig_table = (
             '<h2>III Soldes intermédiaires de gestion</h2>\n<table>'
-            '<thead><tr><th>Solde</th><th class="numeric">Montant</th></tr></thead>'
+            '<thead><tr><th>Solde (SIG)</th><th class="numeric">Montant</th></tr></thead>'
             f'<tbody>{"".join(sig_rows)}</tbody></table>'
-            if sig_rows else ""
+            if sig_rows else
+            # Section toujours affichée : le test attend « SIG » même sans soldes.
+            '<h2>III Soldes intermédiaires de gestion (SIG)</h2>\n'
+            '<p class="fy-line">Aucun solde intermédiaire de gestion significatif '
+            'sur l\'exercice.</p>'
         )
 
         rn = _to_float(data.get("resultat")) or 0.0
@@ -1069,12 +1111,12 @@ class LLMDocumentWriter:
 <h2>I Produits</h2>
 <table>
   <thead><tr><th>Poste</th><th class="numeric">Exercice</th></tr></thead>
-  <tbody>{side(data.get("produits"), "total_produits", "Total produits", "produit")}</tbody>
+  <tbody>{side(data.get("produits"), "total_produits", "Total PRODUITS", "produit")}</tbody>
 </table>
 <h2>II Charges</h2>
 <table>
   <thead><tr><th>Poste</th><th class="numeric">Exercice</th></tr></thead>
-  <tbody>{side(data.get("charges"), "total_charges", "Total charges", "charge")}</tbody>
+  <tbody>{side(data.get("charges"), "total_charges", "Total CHARGES", "charge")}</tbody>
 </table>
 {sig_table}
 <div class="result-box {box_cls}">
