@@ -93,7 +93,11 @@ class LLMDocumentWriter:
     def _generate_text(self, system: str, user: str) -> Optional[str]:
         try:
             import ollama as ollama_sdk
-            resp = ollama_sdk.chat(
+            # Client explicite (S3.3) : même hôte et même TIMEOUT que la
+            # classification (LLMClient). L'appel module ollama.chat() n'avait
+            # pas de timeout : un modèle bloqué figeait la génération du PV.
+            client = ollama_sdk.Client(host=self.llm.host, timeout=self.llm.timeout)
+            resp = client.chat(
                 model=self.model,
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": user}],

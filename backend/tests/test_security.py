@@ -120,6 +120,35 @@ def test_texte_de_repli_avec_nom_de_societe_malveillant(monkeypatch):
         _assert_inoffensif(html)
 
 
+# ---------------------------------------------------------------------------
+# S3.3 — timeout du rédacteur LLM
+# ---------------------------------------------------------------------------
+def test_redacteur_llm_utilise_hote_et_timeout(monkeypatch):
+    import ollama
+
+    from app.llm_client import LLMClient
+    from app.services.llm_document_writer import LLMDocumentWriter
+
+    seen: dict = {}
+
+    class _FakeClient:
+        def __init__(self, host=None, timeout=None, **kw):
+            seen["host"], seen["timeout"] = host, timeout
+
+        def chat(self, **kw):
+            seen["model"] = kw.get("model")
+            return {"message": {"content": "<p>Texte</p>"}}
+
+    monkeypatch.setattr(ollama, "Client", _FakeClient)
+    monkeypatch.setattr(ollama, "chat", lambda **kw: pytest.fail("appel module sans timeout"))
+    llm = LLMClient(host="http://ollama.test:11434", timeout=12.5)
+    writer = LLMDocumentWriter(llm=llm)
+    assert writer._generate_text("sys", "user") == "<p>Texte</p>"
+    assert seen["host"] == "http://ollama.test:11434"
+    assert seen["timeout"] == 12.5
+    assert seen["model"] == writer.model
+
+
 def test_logo_echappe_dans_l_entete_pdf():
     from app.services.inpi_documents import build_brand
 
