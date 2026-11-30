@@ -12,6 +12,7 @@
     }
   ],
   "comptes_non_repris": [],
+  "ecart": "0.00",
   "equilibre": true,
   "passif": [
     {

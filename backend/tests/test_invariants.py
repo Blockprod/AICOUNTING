@@ -198,10 +198,9 @@ def test_pas_de_ligne_d_ajustement(name):
     assert bilan["equilibre"] is True
 
 
-@_xfail("S1.3", "l'ajustement force equilibre=True même pour un compte hors bilan")
 def test_desequilibre_signale_et_non_masque():
     """Un compte qu'aucun poste ne reprend (classe 8) doit rendre le bilan
-    déséquilibré, sans ligne d'ajustement."""
+    déséquilibré, sans ligne d'ajustement, et l'écart doit être exposé."""
     eng = _engine([
         ("2025-01-01", [("512", "D", "1000"), ("101", "C", "1000")]),
         ("2025-06-01", [("801", "D", "100"), ("512", "C", "100")]),
@@ -209,6 +208,21 @@ def test_desequilibre_signale_et_non_masque():
     bilan = generate_balance_sheet(eng)
     assert bilan["equilibre"] is False
     assert not any("écart" in r["poste"].lower() for r in bilan["passif"])
+    assert D(bilan["ecart"]) == D("-100.00")
+    assert bilan["comptes_non_repris"] == ["801"]
+
+
+def test_desequilibre_visible_dans_le_document():
+    from app.services.inpi_documents import render_bilan
+
+    eng = _engine([
+        ("2025-01-01", [("512", "D", "1000"), ("101", "C", "1000")]),
+        ("2025-06-01", [("801", "D", "100"), ("512", "C", "100")]),
+    ])
+    html = render_bilan(generate_balance_sheet(eng), {"name": "TEST"})
+    assert "Bilan déséquilibré" in html
+    assert "801" in html
+    assert "✔ Bilan équilibré" not in html
 
 
 # ---------------------------------------------------------------------------

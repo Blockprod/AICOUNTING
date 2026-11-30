@@ -253,18 +253,13 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
     })
     total_passif = q2(total_passif + resultat)
 
-    # Ajustement : si banque excédentaire (512 débiteur) il est déjà à l'actif.
-    # L'égalité strict Actif=Passif dépend des écritures d'inventaire (capital,
-    # virement du résultat). On rapporte l'écart éventuel en "Écart de report".
+    # Aucun ajustement : un écart signale une erreur (compte non repris, etc.)
+    # et doit rester visible. Le blocage éventuel des documents relève de D10.
     ecart = q2(total_actif - total_passif)
-    if ecart != ZERO:
-        passif_rows.append({
-            "poste": "Écart de report (écritures d'inventaire à passer)",
-            "montant": _fmt(ecart),
-        })
-        total_passif = q2(total_passif + ecart)
-
-    equilibre = q2(total_actif) == q2(total_passif)
+    equilibre = ecart == ZERO
+    if not equilibre:
+        logger.warning("Bilan déséquilibré : Actif=%s Passif=%s Écart=%s",
+                       total_actif, total_passif, ecart)
     logger.info("Bilan généré | Actif=%s Passif=%s Résultat=%s", total_actif, total_passif, resultat)
     return {
         "actif": actif_rows,
@@ -273,6 +268,7 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
         "total_actif": _fmt(total_actif),
         "total_passif": _fmt(total_passif),
         "equilibre": equilibre,
+        "ecart": _fmt(ecart),
         "comptes_non_repris": comptes_non_repris,
     }
 
