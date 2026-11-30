@@ -291,62 +291,19 @@ class TransactionClassifier:
             - statut ∈ {"auto_validated", "needs_review"}
             - needs_review = True si confidence < seuil (0.90 par défaut)
         """
-        cache_key = _cache_key(libelle, montant)
-        clean_key = cache_key[0]
-        cached = self._cache.get(cache_key)
-        result: Optional[dict] = dict(cached) if cached is not None else None
-
-        if result is None:
-            # 1) Règles déterministes en priorité si activées
-            if self.auto_use_rules:
-                rule_res = classify_by_rules(clean_key, montant)
-                if rule_res["compte_pcg"]:
-                    result = rule_res
-            # 2) Appel LLM
-            if result is None:
-                t0 = time.perf_counter()
-                try:
-                    llm_res = self.llm.classify_transaction(
-                        libelle=str(libelle or ""),
-                        date="",
-                        montant=float(montant or 0.0),
-                        min_confidence=self.confidence_threshold,
-                    )
-                except Exception as exc:
-                    logger.exception("Erreur inattendue du LLM pour hash=%s",
-                                     _hash_label(clean_key))
-                    llm_res = {"compte_pcg": "", "confidence": 0.0,
-                               "explication": f"Erreur technique : {exc}",
-                               "modele_utilise": "aucun"}
-                logger.debug("Classification LLM (hash=%s) en %.2fs", _hash_label(clean_key),
-                             time.perf_counter() - t0)
-                result = dict(llm_res)
-                # 3) Repli règles si le LLM n'a rien trouvé
-                if not str(result.get("compte_pcg", "")).strip():
-                    rule_res = classify_by_rules(clean_key, montant)
-                    if rule_res["compte_pcg"]:
-                        result = rule_res
-            self._cache[cache_key] = dict(result)
-
-        compte = str(result.get("compte_pcg", "")).strip()
-        confidence = float(result.get("confidence", 0.0))
-        needs_review = (not compte) or confidence < self.confidence_threshold
-
-        enriched = {
+        # Délègue à classify_one() (S4.1) : une seule implémentation de la
+        # stratégie règles -> LLM -> repli règles et du cache.
+        r = self.classify_one({"libelle": libelle, "montant": montant})
+        compte = r["compte_pcg"]
+        return {
             "compte_pcg": compte,
-            "libelle_compte": result.get("libelle_compte")
-                              or COMPTE_LIBELLES.get(compte, ""),
-            "confidence": round(confidence, 3),
-            "explication": result.get("explication", ""),
-            "modele_utilise": result.get("modele_utilise", ""),
-            "statut": "needs_review" if needs_review else "auto_validated",
-            "needs_review": needs_review,
+            "libelle_compte": r.get("libelle_compte") or COMPTE_LIBELLES.get(compte, ""),
+            "confidence": r["confidence"],
+            "explication": r.get("explication", ""),
+            "modele_utilise": r.get("modele_utilise", ""),
+            "statut": r["statut"],
+            "needs_review": r["statut"] == "needs_review",
         }
-        logger.info(
-            "classify(hash=%s) -> %s (conf=%.2f) [%s]",
-            _hash_label(clean_key), compte or "???", confidence, enriched["statut"],
-        )
-        return enriched
 
     # ------------------------------------------------------------------
     # Une seule transaction

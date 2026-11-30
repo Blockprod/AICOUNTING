@@ -127,7 +127,7 @@ def _bilan_poste(compte: str, solde: Decimal) -> Optional[tuple[str, str]]:
 CHARGES_POSTS: list[tuple[str, tuple[str, ...]]] = [
     ("Achats de marchandises et matières",        ("60", "601", "603", "604", "605")),
     ("Autres achats et charges externes",         ("61", "62", "606")),
-    ("Impôts, taxes et versements assimilés",     ("63", "64[0-9]"[:0] or "63")),
+    ("Impôts, taxes et versements assimilés",     ("63",)),
     ("Charges de personnel",                      ("64",)),
     ("Dotations aux amortissements et provisions",("68",)),
     ("Charges financières",                       ("66",)),
