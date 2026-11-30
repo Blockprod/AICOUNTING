@@ -16,11 +16,11 @@
   ],
   "produits": [
     {
-      "montant": "1000.00",
+      "montant": "800.00",
       "poste": "Ventes de produits finis, marchandises, prestations"
     }
   ],
-  "resultat": "-1098.95",
+  "resultat": "-1298.95",
   "sig": "65629.20",
   "sig_detaillee": {
     "excedent_brut_exploitation": "-1048.95",
@@ -33,7 +33,7 @@
     "valeur_ajoutee": "-1048.95",
     "ventes_ht": "800.00"
   },
-  "taux_marge_nette": "-109.90",
+  "taux_marge_nette": "-162.37",
   "total_charges": "2098.95",
-  "total_produits": "1000.00"
+  "total_produits": "800.00"
 }

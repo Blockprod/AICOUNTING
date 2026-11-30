@@ -56,7 +56,15 @@ CHARGES_POSTS: list[tuple[str, tuple[str, ...]]] = [
     ("Charges financières",                       ("66",)),
     ("Charges exceptionnelles",                   ("67",)),
     ("Autres charges de gestion courante",        ("65",)),
+    # Postes ajoutés à titre provisoire (S1.1) pour que le total des charges
+    # reprenne TOUS les comptes de classe 6 ; modèle définitif : décision D6.
+    ("Participation des salariés et impôts sur les bénéfices", ("69",)),
 ]
+
+# Libellé de la ligne qui reprend les comptes de classe 6/7 qu'aucun poste ne
+# couvre : garantit que Σ postes = -Σ soldes des classes 6/7.
+CHARGES_NON_VENTILEES = "Autres charges (comptes non ventilés)"
+PRODUITS_NON_VENTILES = "Autres produits (comptes non ventilés)"
 
 PRODUITS_POSTS: list[tuple[str, tuple[str, ...]]] = [
     ("Ventes de produits finis, marchandises, prestations", ("70",)),
@@ -66,6 +74,9 @@ PRODUITS_POSTS: list[tuple[str, tuple[str, ...]]] = [
     ("Autres produits de gestion courante",                 ("75",)),
     ("Produits financiers",                                 ("76",)),
     ("Produits exceptionnels",                              ("77",)),
+    # Postes ajoutés à titre provisoire (S1.1) ; modèle définitif : décision D6.
+    ("Production stockée",                                  ("71",)),
+    ("Transferts de charges",                               ("79",)),
 ]
 
 
@@ -80,6 +91,19 @@ def _sum_prefix(balances: dict[str, Decimal], prefixes: tuple[str, ...]) -> Deci
 
 def _fmt(value: Decimal) -> str:
     return f"{q2(value)}"
+
+
+def compute_result(balances: dict[str, Decimal]) -> Decimal:
+    """Résultat de l'exercice = -Σ soldes naturels des comptes de classes 6 et 7.
+
+    Source UNIQUE du résultat pour le bilan ET le compte de résultat : les
+    comptes de sens inverse (609 RRR obtenus, 709 RRR accordés…) et les
+    comptes 69/71/79 y sont inclus, sans troncature.
+    """
+    return q2(-sum(
+        (solde for compte, solde in balances.items() if compte[:1] in ("6", "7")),
+        ZERO,
+    ))
 
 
 # ---------------------------------------------------------------------------
@@ -99,10 +123,8 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
     eng = engine or AccountingEngine()
     balances = eng.account_balances()
 
-    # Résultat net = classe 7 - classe 6 (produits - charges), solde créditeur
-    charges = -_sum_prefix(balances, ("6",)) if False else _charges_total(balances)
-    produits = _produits_total(balances)
-    resultat = q2(produits - charges)
+    # Résultat net : source unique partagée avec le compte de résultat
+    resultat = compute_result(balances)
 
     actif_rows = []
     total_actif = ZERO
@@ -171,26 +193,6 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
 # ---------------------------------------------------------------------------
 # COMPTE DE RÉSULTAT
 # ---------------------------------------------------------------------------
-def _charges_total(balances: dict[str, Decimal]) -> Decimal:
-    """Total des charges = somme des soldes débiteurs des comptes de classe 6."""
-    total = ZERO
-    for compte, solde in balances.items():
-        if compte.startswith("6"):
-            total += solde if solde > ZERO else ZERO
-        elif compte.startswith("6") is False and False:
-            pass
-    return q2(total)
-
-
-def _produits_total(balances: dict[str, Decimal]) -> Decimal:
-    """Total des produits = somme des soldes créditeurs des comptes de classe 7."""
-    total = ZERO
-    for compte, solde in balances.items():
-        if compte.startswith("7"):
-            total += -solde if solde < ZERO else ZERO
-    return q2(total)
-
-
 def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwargs) -> dict:
     """
     Compte de résultat PCG (format synthétique) + SIG.
@@ -210,28 +212,44 @@ def generate_income_statement(engine: Optional[AccountingEngine] = None, **kwarg
     eng = engine or AccountingEngine()
     balances = eng.account_balances()
 
-    def side_posts(posts, sign: int) -> tuple[list[dict], Decimal]:
+    def side_posts(posts, classe: str, sign: int,
+                   reste_libelle: str) -> tuple[list[dict], Decimal]:
+        """Montants NETS par poste (un compte de sens inverse, ex. 609, vient
+        en diminution de son poste). Chaque compte de la classe est repris une
+        seule fois ; ceux qu'aucun poste ne couvre vont dans `reste_libelle`."""
         rows, seen = [], ZERO
         consumed: set[str] = set()
         for poste, prefixes in posts:
             val = ZERO
             for compte, solde in balances.items():
-                if compte in consumed or compte[0] not in ("6", "7"):
+                if compte in consumed or compte[:1] != classe:
                     continue
                 if any(compte.startswith(p) for p in prefixes):
-                    natural = solde if sign > 0 else -solde
-                    val += max(natural, ZERO)
+                    val += solde if sign > 0 else -solde
                     consumed.add(compte)
             val = q2(val)
             if val != ZERO:
                 rows.append({"poste": poste, "montant": _fmt(val)})
                 seen += val
+        reste = q2(sum(
+            ((solde if sign > 0 else -solde)
+             for compte, solde in balances.items()
+             if compte[:1] == classe and compte not in consumed),
+            ZERO,
+        ))
+        if reste != ZERO:
+            rows.append({"poste": reste_libelle, "montant": _fmt(reste)})
+            seen += reste
         return rows, q2(seen)
 
-    charges_rows, total_charges = side_posts(CHARGES_POSTS, sign=+1)
-    produits_rows, total_produits = side_posts(PRODUITS_POSTS, sign=-1)
+    charges_rows, total_charges = side_posts(CHARGES_POSTS, "6", +1, CHARGES_NON_VENTILEES)
+    produits_rows, total_produits = side_posts(PRODUITS_POSTS, "7", -1, PRODUITS_NON_VENTILES)
 
-    resultat = q2(total_produits - total_charges)
+    resultat = compute_result(balances)
+    # Garde-fou : Σ postes de produits - Σ postes de charges = résultat unique.
+    if q2(total_produits - total_charges) != resultat:  # ne doit jamais arriver
+        logger.error("CR incohérent : produits-charges=%s != résultat=%s",
+                     total_produits - total_charges, resultat)
 
     # Soldes intermédiaires de gestion (SIG) simplifiés mais conformes
     ventes = _sum_prefix(balances, ("70",))

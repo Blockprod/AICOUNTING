@@ -22,15 +22,15 @@
       "poste": "Dettes fiscales et sociales"
     },
     {
-      "montant": "-1098.95",
+      "montant": "-1298.95",
       "poste": "Résultat de l'exercice (perte)"
     },
     {
-      "montant": "959.78",
+      "montant": "1159.78",
       "poste": "Écart de report (écritures d'inventaire à passer)"
     }
   ],
-  "resultat_net": "-1098.95",
+  "resultat_net": "-1298.95",
   "total_actif": "3701.05",
   "total_passif": "3701.05"
 }

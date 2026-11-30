@@ -133,13 +133,7 @@ def test_resultat_de_reference(name):
 # ---------------------------------------------------------------------------
 # 2. Résultat unique : compte de résultat = bilan = -Σ classes 6/7
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("name", [
-    "vente_achat",
-    "capital_immo",
-    "capital_achat",
-    pytest.param("is_rrr_immo", marks=_xfail(
-        "S1.1", "comptes 69 absents des postes et 609 ignoré par max(natural, 0)")),
-])
+@pytest.mark.parametrize("name", list(ALL))
 def test_resultat_unique(name):
     eng = _engine(ALL[name]["entries"])
     cr = generate_income_statement(eng)
