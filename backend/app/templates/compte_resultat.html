@@ -35,13 +35,23 @@
     <tr><td>Résultat d'exploitation</td><td class="num">{{ cr.sig_detaillee.resultat_exploitation }}</td></tr>
     <tr><td>Résultat financier</td><td class="num">{{ cr.sig_detaillee.resultat_financier }}</td></tr>
     <tr><td>Résultat exceptionnel</td><td class="num">{{ cr.sig_detaillee.resultat_exceptionnel }}</td></tr>
-    <tr class="total">
-      <td>RÉSULTAT NET {% if cr.benefice %}(bénéfice){% else %}(perte){% endif %}</td>
-      <td class="num">{{ cr.resultat }}</td>
-    </tr>
   </tbody>
 </table>
-<p><small>Seuil indicatif d'imputation de rémunération du dirigeant (SIG) : {{ cr.sig }} € — Taux de marge nette : {{ cr.taux_marge_nette }} %</small></p>
+
+{# RÉSULTAT NET MIS EN VALEUR — encadré coloré premium :
+   vert (bénéfice) / rouge (perte). Classes .result-box + .result-positive/.result-negative #}
+{% set _r_raw = (cr.resultat | string | replace(' ', '') | replace(',', '.')) %}
+{% set _r_digits = _r_raw.replace('.', '').replace('-', '').replace('+', '') %}
+{% set _r_ok = (_r_raw | length > 0) and (_r_digits | length > 0) and (_r_raw[0] in '0123456789-+') %}
+{% set _r = (_r_raw | float) if _r_ok else 0 %}
+<div class="result-box {{ 'result-positive' if _r >= 0 else 'result-negative' }}">
+  <div style="font-size: 11pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">
+    Résultat net de l'exercice {{ '— Bénéfice' if _r >= 0 else '— Perte' }}
+  </div>
+  <div>{{ cr.resultat }} €</div>
+</div>
+
+<p style="text-align:center;"><small>Seuil indicatif d'imputation de rémunération du dirigeant (SIG) : {{ cr.sig }} € — Taux de marge nette : {{ cr.taux_marge_nette }} %</small></p>
 
 <div class="signature-zone">
   <div class="signature-box"><div class="line">Le Président / La Direction</div></div>

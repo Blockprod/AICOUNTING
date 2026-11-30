@@ -29,10 +29,23 @@
   </tbody>
 </table>
 
-<p><strong>Résultat net de l'exercice :</strong>
-   {{ bilan.resultat_net }} €
-   {% if bilan.equilibre %}<span style="color:#15803d">✔ Bilan équilibré (Actif = Passif)</span>
-   {% else %}<span style="color:#b91c1c">⚠ Déséquilibre — écritures d'inventaire à valider</span>{% endif %}
+{# Résultat net MIS EN VALEUR — encadré coloré premium (vert = bénéfice,
+   rouge = perte), classes .result-box / .result-positive / .result-negative.
+   Parsing défensif : tout résultat non numérique est traité comme 0. #}
+{% set _rn_raw = (bilan.resultat_net | string | replace(' ', '') | replace(',', '.')) %}
+{% set _rn_digits = _rn_raw.replace('.', '').replace('-', '').replace('+', '') %}
+{% set _rn_ok = (_rn_raw | length > 0) and (_rn_digits | length > 0) and (_rn_raw[0] in '0123456789-+') %}
+{% set _rn = (_rn_raw | float) if _rn_ok else 0 %}
+<div class="result-box {{ 'result-positive' if _rn >= 0 else 'result-negative' }}">
+  <div style="font-size: 11pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">
+    Résultat net de l'exercice {{ '— Bénéfice' if _rn >= 0 else '— Perte' }}
+  </div>
+  <div>{{ bilan.resultat_net }} €</div>
+</div>
+
+<p style="text-align:center; font-size: 10.5pt;">
+   {% if bilan.equilibre %}<span style="color:#065f46; font-weight:600;">✔ Bilan équilibré (Actif = Passif)</span>
+   {% else %}<span style="color:#991b1b; font-weight:600;">⚠ Déséquilibre — écritures d'inventaire à valider</span>{% endif %}
 </p>
 
 <div class="signature-zone">

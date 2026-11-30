@@ -20,12 +20,20 @@ sur convocation de la présidence, au siège social, à {{ ag.hour | default("10
 <h2 class="section">Première résolution — Approbation des comptes</h2>
 <div class="resolution-body">{{ pv_html_premiere | safe if pv_html_premiere else "L'assemblée générale approuve les comptes annuels de l'exercice clos le " ~ (fiscal_year.end_date if fiscal_year else "__") ~ " tels qu'ils ont été présentés : bilan (total actif " ~ (bilan.total_actif if bilan else "__") ~ " €), compte de résultat faisant apparaître un résultat net de " ~ (cr.resultat if cr else "__") ~ " €." }}</div>
 
-<div class="resolution-body" style="margin-top: 4mm;">
-  <p><strong>Résultats de l'exercice :</strong> L'exercice clos le
-  {{ fiscal_year.end_date }} présente un résultat net de
-  <strong>{{ resultat_net }} €</strong>, des produits de
-  <strong>{{ total_produits | default(resultat_net) }} €</strong> et des capitaux propres de
-  <strong>{{ capitaux_propres }} €</strong>.</p>
+{# Résultats de l'exercice MIS EN VALEUR — encadré coloré premium
+   (.result-box + .result-positive/.result-negative) #}
+{% set _rnv_raw = (resultat_net | string | replace(' ', '') | replace(',', '.')) %}
+{% set _rnv_digits = _rnv_raw.replace('.', '').replace('-', '').replace('+', '') %}
+{% set _rnv_ok = (_rnv_raw | length > 0) and (_rnv_digits | length > 0) and (_rnv_raw[0] in '0123456789-+') %}
+{% set _rnv = (_rnv_raw | float) if _rnv_ok else 0 %}
+<div class="result-box {{ 'result-positive' if _rnv >= 0 else 'result-negative' }}">
+  <div style="font-size: 11pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">
+    Résultats de l'exercice clos le {{ fiscal_year.end_date }}
+  </div>
+  <div>Résultat net : {{ resultat_net }} € {{ '(bénéfice)' if _rnv >= 0 else '(perte)' }}</div>
+  <div style="font-size: 12pt; font-weight: 500; margin-top: 10px;">
+    Produits : {{ total_produits | default(resultat_net) }} € — Capitaux propres : {{ capitaux_propres }} €
+  </div>
 </div>
 
 <h2 class="section">Deuxième résolution — Affectation du résultat</h2>

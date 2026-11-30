@@ -218,7 +218,8 @@ def render_confidentialite(company: Optional[dict] = None,
 # brandé injecté dans le corps des templates Jinja (company.logo_data_uri).
 # ---------------------------------------------------------------------------
 
-_BRAND_FONT = "font-family:'Segoe UI',Arial,Helvetica,sans-serif;"
+_BRAND_FONT = ("font-family:'Inter',-apple-system,BlinkMacSystemFont,"
+               "'Segoe UI',system-ui,sans-serif;")
 
 
 def _esc(value: object) -> str:
@@ -255,12 +256,14 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
     coords = " · ".join(x for x in (legal_form, f"capital {capital} €" if capital != "—" else "",
                                     address, city) if x)
     img_html = (f"<img src=\"{logo}\" style=\"height:36px;width:auto;"
-                f"margin-right:10px;vertical-align:middle;\" />"
+                f"margin-right:10px;vertical-align:middle;background:#ffffff;"
+                f"padding:4px;border-radius:4px;\" />"
                 if logo_ok else "")
     header_chromium = (
         "<div style=\"" + _BRAND_FONT +
         "display:flex;align-items:center;justify-content:space-between;"
-        "width:100%;padding:0 10mm;font-size:8pt;color:#1e3a8a;\">"
+        "width:100%;padding:0 15mm;font-size:8pt;color:#1e3a8a;"
+        "border-bottom:1px solid #c7d2fe;\">"
         f"<div style=\"display:flex;align-items:center;\">{img_html}"
         f"<div><div style=\"font-weight:700;font-size:10pt;\">{name}</div>"
         f"<div style=\"font-size:7.5pt;color:#555;\">{coords}</div></div></div>"
@@ -268,14 +271,21 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
         "</div>"
     )
     footer_chromium = (
+        # Pied de page DISCRET — spec cabinet : fine bordure supérieure grise,
+        # texte gris 8pt, société à gauche / pagination à droite.
+        # ⚠️ Chromium/Playwright impose un body margin:8px par défaut dans le
+        # footerTemplate ; sans reset inline, la bordure et les pages sont
+        # rognées sur ~8px → débordements/pagination cassée. D'où margin:0.
+        "<body style=\"margin:0;padding:0;\">"
         "<div style=\"" + _BRAND_FONT +
-        "display:flex;align-items:center;justify-content:space-between;"
-        "width:100%;padding:0 10mm;font-size:8pt;color:#6b7280;\">"
-        f"<span>{name} — {legal_form} au capital de {capital} € — "
-        f"RCS {rcs} — SIRET {siret}</span>"
-        "<span>Page <span class=\"pageNumber\"></span> / "
-        "<span class=\"totalPages\"></span></span>"
-        "</div>"
+        "width:100%;box-sizing:border-box;"
+        "padding:10px 30px;font-size:8pt;color:#6b7280;"
+        "border-top:1px solid #e5e7eb;"
+        "display:flex;justify-content:space-between;align-items:center;\">"
+        f"<div>{name} — {legal_form}</div>"
+        "<div>Page <span class=\"pageNumber\"></span> / "
+        "<span class=\"totalPages\"></span></div>"
+        "</div></body>"
     )
 
     # --- WeasyPrint : @page margin boxes (@top-center / @bottom-center) ---
@@ -287,19 +297,18 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
     css_weasyprint = (
         "@page {\n"
         "  size: A4 portrait;\n"
-        "  margin-top: 24mm;\n"
+        "  margin-top: 25mm;\n"
         "  margin-bottom: 20mm;\n"
         "  @top-center {\n"
         f"    content: \"{top_text}\";\n"
-        "    font-family: 'Segoe UI', Arial, sans-serif;\n"
+        "    font-family: 'Inter', 'Segoe UI', Arial, sans-serif;\n"
         "    font-size: 8.5pt; color: #1e3a8a; font-weight: 600;\n"
         "    border-bottom: 1px solid #c7d2fe; width: 100%; padding-bottom: 2mm;\n"
         "    vertical-align: bottom;\n"
         "  }\n"
         "  @bottom-center {\n"
-        f"    content: \"{name} — {legal_form} au capital de {capital} € — "
-        f"RCS {rcs} — SIRET {siret} — Page \" counter(page) \" / \" counter(pages);\n"
-        "    font-family: 'Segoe UI', Arial, sans-serif;\n"
+        f"    content: \"{name} — {legal_form} — Page \" counter(page) \" / \" counter(pages);\n"
+        "    font-family: 'Inter', 'Segoe UI', Arial, sans-serif;\n"
         "    font-size: 8pt; color: #6b7280;\n"
         "    border-top: 1px solid #e5e7eb; width: 100%; padding-top: 1.5mm;\n"
         "    vertical-align: top;\n"
@@ -392,8 +401,12 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
         logger.warning("WeasyPrint indisponible (%s) — repli Chromium brandé", exc)
 
     # Chromium/Playwright : headerTemplate/footerTemplate (styles INLINE
-    # obligatoires) + marges top 20mm / bottom 16mm — sans ces marges,
-    # Chromium ROGNNE l'en-tête et le pied de page.
+    # obligatoires) + marges PREMIUM calées sur la charte « cabinet » :
+    #   top 25mm    -> espace pour l'en-tête brandé répété (et bandeau
+    #                 dégradé de page 1 tiré au bord via negative margins),
+    #   bottom 20mm -> pied de page discret,
+    #   left/right 15mm -> respiration latérale aérée.
+    # Sans ces marges, Chromium ROGNNE l'en-tête et le pied de page.
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
@@ -408,8 +421,12 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
                     footer_template=brand.get("footer_chromium", ""),
                     display_header_footer=bool(
                         brand.get("header_chromium") or brand.get("footer_chromium")),
-                    margin={"top": "20mm", "bottom": "16mm",
-                            "left": "10mm", "right": "10mm"},
+                    margin={
+                        "top": "25mm",     # espace pour l'en-tête premium
+                        "bottom": "20mm",  # espace pour le pied de page
+                        "left": "15mm",
+                        "right": "15mm",
+                    },
                 )
             finally:
                 browser.close()
