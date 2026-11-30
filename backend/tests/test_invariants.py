@@ -1,0 +1,260 @@
+"""
+Invariants comptables (filet de sécurité — étape S0.3 du plan post-audit)
+=========================================================================
+Ces tests ne dépendent NI de la logique TVA d'``import_transactions`` NI du
+format du FEC (décisions D3 / D4 en attente) : les écritures sont posées à la
+main via ``add_lines`` et le FEC est lu par nom de colonne.
+
+Les invariants encore violés par le code actuel sont marqués
+``xfail(strict=True)`` avec l'étape du plan qui doit les corriger : dès que la
+correction est faite, le test passe et le marqueur doit être retiré (strict).
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+
+from app.services.accounting_engine import AccountingEngine, Line
+from app.services.fec_generator import FECGenerator
+from app.services.financial_statements import (
+    generate_balance_sheet,
+    generate_income_statement,
+)
+
+D = Decimal
+
+
+def _engine(entries: list[tuple[str, list[tuple[str, str, str]]]]) -> AccountingEngine:
+    """Construit un moteur à partir de [(date, [(compte, sens, montant), ...]), ...]."""
+    eng = AccountingEngine()
+    for date, lines in entries:
+        eng.add_lines(
+            [Line(compte=c, libelle=f"{c} {s}", montant=D(m), sens=s) for c, s, m in lines],
+            date=date,
+            libelle="Écriture de test",
+        )
+    return eng
+
+
+# ---------------------------------------------------------------------------
+# Scénarios (repris de l'audit), avec les valeurs comptables ATTENDUES
+# ---------------------------------------------------------------------------
+# Vente 1 000 HT + TVA 200 ; achat 500 HT + TVA 100.
+# Bilan attendu : banque 600 à l'actif ; résultat 500 + TVA à payer 100 au passif.
+VENTE_ACHAT = {
+    "entries": [
+        ("2025-03-01", [("512", "D", "1200"), ("706", "C", "1000"), ("44571", "C", "200")]),
+        ("2025-03-02", [("607", "D", "500"), ("44566", "D", "100"), ("512", "C", "600")]),
+    ],
+    "resultat": D("500.00"),
+    "total_bilan": D("600.00"),
+}
+
+# Vente 1 000 ; IS 150 (695/444) ; RRR obtenus 50 (609) ; immobilisation 1 200
+# amortie de 400 ; banque à découvert de 200.
+# Résultat attendu : 1000 - 150 + 50 - 400 = 500.
+# Actif : immobilisation nette 800 + fournisseur débiteur 50 = 850.
+# Passif : résultat 500 + dette d'IS 150 + concours bancaire 200 = 850.
+IS_RRR_IMMO = {
+    "entries": [
+        ("2025-01-01", [("512", "D", "1000"), ("706", "C", "1000")]),
+        ("2025-02-01", [("2183", "D", "1200"), ("512", "C", "1200")]),
+        ("2025-12-31", [("695", "D", "150"), ("444", "C", "150")]),
+        ("2025-12-31", [("401", "D", "50"), ("609", "C", "50")]),
+        ("2025-12-31", [("6811", "D", "400"), ("28183", "C", "400")]),
+    ],
+    "resultat": D("500.00"),
+    "total_bilan": D("850.00"),
+}
+
+# Apport en capital 2 000 ; immobilisation 1 200 amortie de 400.
+# Actif : immobilisation nette 800 + banque 800 = 1 600.
+# Passif : capital 2 000 + résultat (perte) -400 = 1 600.
+CAPITAL_IMMO = {
+    "entries": [
+        ("2025-01-01", [("512", "D", "2000"), ("101", "C", "2000")]),
+        ("2025-02-01", [("2183", "D", "1200"), ("512", "C", "1200")]),
+        ("2025-12-31", [("6811", "D", "400"), ("28183", "C", "400")]),
+    ],
+    "resultat": D("-400.00"),
+    "total_bilan": D("1600.00"),
+}
+
+# Cas simple sans tiers ni compte correcteur : déjà correct aujourd'hui.
+CAPITAL_ACHAT = {
+    "entries": [
+        ("2025-01-01", [("512", "D", "5000"), ("101", "C", "5000")]),
+        ("2025-03-01", [("607", "D", "300"), ("512", "C", "300")]),
+    ],
+    "resultat": D("-300.00"),
+    "total_bilan": D("4700.00"),
+}
+
+ALL = {
+    "vente_achat": VENTE_ACHAT,
+    "is_rrr_immo": IS_RRR_IMMO,
+    "capital_immo": CAPITAL_IMMO,
+    "capital_achat": CAPITAL_ACHAT,
+}
+
+
+def _xfail(step: str, why: str):
+    return pytest.mark.xfail(strict=True, reason=f"{step} — {why}")
+
+
+def _class_67_result(eng: AccountingEngine) -> Decimal:
+    """Résultat de référence : -Σ soldes naturels des classes 6 et 7."""
+    return -sum(
+        (s for c, s in eng.account_balances().items() if c[0] in "67"), D("0.00")
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Partie double (déjà garanti par le moteur)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("name", list(ALL))
+def test_ecritures_et_balance_equilibrees(name):
+    eng = _engine(ALL[name]["entries"])
+    assert all(e.is_balanced() for e in eng.entries)
+    bal = eng.generate_balance()
+    assert bal["balanced"] is True
+    assert bal["total_debit"] == bal["total_credit"]
+
+
+@pytest.mark.parametrize("name", list(ALL))
+def test_resultat_de_reference(name):
+    """Le résultat attendu des scénarios = -Σ soldes des classes 6/7."""
+    eng = _engine(ALL[name]["entries"])
+    assert _class_67_result(eng) == ALL[name]["resultat"]
+
+
+# ---------------------------------------------------------------------------
+# 2. Résultat unique : compte de résultat = bilan = -Σ classes 6/7
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("name", [
+    "vente_achat",
+    "capital_immo",
+    "capital_achat",
+    pytest.param("is_rrr_immo", marks=_xfail(
+        "S1.1", "comptes 69 absents des postes et 609 ignoré par max(natural, 0)")),
+])
+def test_resultat_unique(name):
+    eng = _engine(ALL[name]["entries"])
+    cr = generate_income_statement(eng)
+    bilan = generate_balance_sheet(eng)
+    attendu = ALL[name]["resultat"]
+    assert D(cr["resultat"]) == attendu
+    assert D(bilan["resultat_net"]) == attendu
+
+
+# ---------------------------------------------------------------------------
+# 3. Bilan : totaux exacts, aucun poste négatif, comptes correcteurs déduits
+# ---------------------------------------------------------------------------
+_RESULT_OR_EQUITY = ("résultat", "capital", "réserve", "report")
+
+
+def _is_equity(poste: str) -> bool:
+    p = poste.lower()
+    return any(k in p for k in _RESULT_OR_EQUITY)
+
+
+@pytest.mark.parametrize("name", [
+    "capital_achat",
+    pytest.param("vente_achat", marks=_xfail(
+        "S1.2", "comptes 44x agrégés à l'actif ET au passif")),
+    pytest.param("is_rrr_immo", marks=_xfail(
+        "S1.2", "28x ajouté à l'actif, découvert laissé à l'actif, 401 débiteur au passif")),
+    pytest.param("capital_immo", marks=_xfail(
+        "S1.2", "amortissement 28x ajouté à l'actif via abs()")),
+])
+def test_bilan_totaux_exacts(name):
+    bilan = generate_balance_sheet(_engine(ALL[name]["entries"]))
+    attendu = ALL[name]["total_bilan"]
+    assert D(bilan["total_actif"]) == attendu
+    assert D(bilan["total_passif"]) == attendu
+
+
+@pytest.mark.parametrize("name", [
+    "capital_achat",
+    "capital_immo",
+    pytest.param("vente_achat", marks=_xfail(
+        "S1.2", "poste « Autres créances » négatif (44571 créditeur à l'actif)")),
+    pytest.param("is_rrr_immo", marks=_xfail(
+        "S1.2", "banque créditrice laissée à l'actif en négatif")),
+])
+def test_aucun_poste_negatif_hors_capitaux_propres(name):
+    """Un compte n'apparaît que du côté indiqué par le sens de son solde :
+    aucun poste d'actif ni de dette ne peut donc être négatif."""
+    bilan = generate_balance_sheet(_engine(ALL[name]["entries"]))
+    for r in bilan["actif"]:
+        assert D(r["net"]) >= 0, r
+    for r in bilan["passif"]:
+        if not _is_equity(r["poste"]):
+            assert D(r["montant"]) >= 0, r
+
+
+@_xfail("S1.2", "l'amortissement 28183 est ajouté à l'actif au lieu d'être déduit")
+def test_amortissement_deduit_de_l_actif():
+    eng = _engine(CAPITAL_IMMO["entries"])
+    bilan = generate_balance_sheet(eng)
+    immo_net = sum(
+        (D(r["net"]) for r in bilan["actif"] if "immobilisation" in r["poste"].lower()),
+        D("0.00"),
+    )
+    assert immo_net == D("800.00")
+
+
+# ---------------------------------------------------------------------------
+# 4. Équilibre honnête : pas de ligne d'ajustement
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("name", [
+    "capital_achat",
+    pytest.param("vente_achat", marks=_xfail(
+        "S1.2", "le double comptage 44x est absorbé par « Écart de report »")),
+    pytest.param("is_rrr_immo", marks=_xfail(
+        "S1.2", "les erreurs de classement sont absorbées par « Écart de report »")),
+    pytest.param("capital_immo", marks=_xfail(
+        "S1.2", "l'amortissement mal classé est absorbé par « Écart de report »")),
+])
+def test_pas_de_ligne_d_ajustement(name):
+    bilan = generate_balance_sheet(_engine(ALL[name]["entries"]))
+    postes = [r["poste"].lower() for r in bilan["passif"]]
+    assert not any("écart" in p for p in postes), postes
+    assert bilan["equilibre"] is True
+
+
+@_xfail("S1.3", "l'ajustement force equilibre=True même pour un compte hors bilan")
+def test_desequilibre_signale_et_non_masque():
+    """Un compte qu'aucun poste ne reprend (classe 8) doit rendre le bilan
+    déséquilibré, sans ligne d'ajustement."""
+    eng = _engine([
+        ("2025-01-01", [("512", "D", "1000"), ("101", "C", "1000")]),
+        ("2025-06-01", [("801", "D", "100"), ("512", "C", "100")]),
+    ])
+    bilan = generate_balance_sheet(eng)
+    assert bilan["equilibre"] is False
+    assert not any("écart" in r["poste"].lower() for r in bilan["passif"])
+
+
+# ---------------------------------------------------------------------------
+# 5. FEC : invariants indépendants du format (décision D4 en attente)
+# ---------------------------------------------------------------------------
+def _fec_amount(s: str) -> Decimal:
+    return D((s or "0").replace(",", "."))
+
+
+@pytest.mark.parametrize("name", list(ALL))
+def test_fec_equilibre_et_exhaustif(name):
+    eng = _engine(ALL[name]["entries"])
+    fec = FECGenerator().generate(eng)
+    lines = [ln for ln in fec.splitlines() if ln != ""]
+    header = lines[0].split("\t")
+    i_d = next(i for i, h in enumerate(header) if h.lower().endswith("debit"))
+    i_c = next(i for i, h in enumerate(header) if h.lower().endswith("credit"))
+    rows = [ln.split("\t") for ln in lines[1:]]
+    assert len(rows) == sum(len(e.lines) for e in eng.entries)
+    total_d = sum((_fec_amount(r[i_d]) for r in rows), D("0"))
+    total_c = sum((_fec_amount(r[i_c]) for r in rows), D("0"))
+    assert total_d == total_c == sum((e.total_debit for e in eng.entries), D("0"))
