@@ -23,8 +23,8 @@ centime) par load_entries() — jamais de float exposé au moteur comptable.
 
 Usage (FastAPI) :
     from app.models.database import init_db, close_db, get_db
-    @app.on_event("startup")
-    async def _startup(): await init_db()
+    lifespan FastAPI : await init_db() au démarrage, await close_db() à l'arrêt
+    (voir app.main._lifespan)
 """
 
 from __future__ import annotations

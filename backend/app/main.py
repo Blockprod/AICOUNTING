@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import unicodedata
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -86,7 +87,19 @@ from app.models.database import init_db, close_db, get_db          # noqa: E402
 # ---------------------------------------------------------------------------
 # Application FastAPI
 # ---------------------------------------------------------------------------
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Cycle de vie (remplace les on_event dépréciés) : _startup / _shutdown
+    sont définies plus bas et résolues à l'exécution."""
+    await _startup()
+    try:
+        yield
+    finally:
+        await _shutdown()
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="AICOUNTING API",
     description=(
         "Comptabilité automatisée pour société française — classification "
@@ -190,7 +203,6 @@ def _company_row_to_info(row: dict) -> dict:
     return info
 
 
-@app.on_event("startup")
 async def _startup() -> None:
     global _company_info
     try:
@@ -220,7 +232,6 @@ async def _startup() -> None:
         logger.error("Réhydratation du moteur échouée : %s — mode mémoire uniquement", exc)
 
 
-@app.on_event("shutdown")
 async def _shutdown() -> None:
     try:
         await close_db()

@@ -118,6 +118,25 @@ def _run_scenario(tmp_path, monkeypatch, company: dict | None = None,
     return asyncio.run(_scenario())
 
 
+def test_lifespan_ouvre_et_ferme_la_base(monkeypatch):
+    """S4.2 : le cycle de vie FastAPI (lifespan) appelle _startup et _shutdown."""
+    from fastapi.testclient import TestClient
+
+    calls: list[str] = []
+
+    async def _start():
+        calls.append("startup")
+
+    async def _stop():
+        calls.append("shutdown")
+
+    monkeypatch.setattr(main, "_startup", _start)
+    monkeypatch.setattr(main, "_shutdown", _stop)
+    with TestClient(main.app):
+        assert calls == ["startup"]
+    assert calls == ["startup", "shutdown"]
+
+
 def _require_first_restart_ok(out: dict) -> None:
     """Préconditions du scénario : échec franc (pas d'AssertionError)."""
     if out["persistence_1"] != "persisted" or out["entries_after_restart_1"] != 2:
