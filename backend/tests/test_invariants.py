@@ -12,6 +12,7 @@ correction est faite, le test passe et le marqueur doit être retiré (strict).
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
 import pytest
@@ -252,6 +253,23 @@ def test_desequilibre_signale_et_non_masque():
     assert not any("écart" in r["poste"].lower() for r in bilan["passif"])
     assert D(bilan["ecart"]) == D("-100.00")
     assert bilan["comptes_non_repris"] == ["801"]
+
+
+def test_montants_au_format_francais_dans_les_documents():
+    """S4.5 : la macro eur affichait « 1 200 00 » (virgule décimale effacée)."""
+    from app.services.inpi_documents import (render_bilan, render_compte_resultat,
+                                             render_pv_ag)
+
+    eng = _engine(IS_RRR_IMMO["entries"])
+    bilan, cr = generate_balance_sheet(eng), generate_income_statement(eng)
+    for html in (render_bilan(bilan, {"name": "T"}),
+                 render_compte_resultat(cr, {"name": "T"}),
+                 render_pv_ag(bilan, cr, {"name": "T"})):
+        text = re.sub(r"<[^>]+>", " ", html.split("<body", 1)[1])
+        assert re.search(r"\d,\d{2} €", text), "aucun montant avec virgule décimale"
+    text_bilan = re.sub(r"<[^>]+>", " ", render_bilan(bilan, {"name": "T"}))
+    assert "1 200,00" in text_bilan and "850,00" in text_bilan
+    assert "1 200 00" not in text_bilan
 
 
 def test_desequilibre_visible_dans_le_document():
