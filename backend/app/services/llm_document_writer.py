@@ -193,14 +193,17 @@ class LLMDocumentWriter:
     # ------------------------------------------------------------------
     @staticmethod
     def _clean_html(text: str) -> str:
-        """Nettoie la sortie LLM : retire fences markdown/eventuels."""
+        """Nettoie la sortie LLM : retire les fences markdown éventuelles puis
+        filtre le HTML par liste blanche (S3.2 : ni script, ni attribut)."""
+        from app.services.html_sanitizer import sanitize_llm_html
+
         t = text.strip()
         for fence in ("```html", "```"):
             if t.startswith(fence):
                 t = t[len(fence):]
             if t.endswith("```"):
                 t = t[:-3]
-        return t.strip()
+        return sanitize_llm_html(t.strip())
 
 
 # ---------------------------------------------------------------------------
