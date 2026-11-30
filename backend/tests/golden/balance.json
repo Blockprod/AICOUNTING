@@ -1,0 +1,89 @@
+{
+  "balanced": true,
+  "rows": [
+    {
+      "compte": "108",
+      "credit_solde": "5000.00",
+      "credit_total": "5000.00",
+      "debit_solde": "0.00",
+      "debit_total": "0.00",
+      "libelle": ""
+    },
+    {
+      "compte": "431",
+      "credit_solde": "0.00",
+      "credit_total": "0.00",
+      "debit_solde": "900.00",
+      "debit_total": "900.00",
+      "libelle": "Sécurité sociale (URSSAF)"
+    },
+    {
+      "compte": "44566",
+      "credit_solde": "0.00",
+      "credit_total": "0.00",
+      "debit_solde": "467.28",
+      "debit_total": "467.28",
+      "libelle": "TVA déductible sur autres biens et services"
+    },
+    {
+      "compte": "44571",
+      "credit_solde": "207.50",
+      "credit_total": "207.50",
+      "debit_solde": "0.00",
+      "debit_total": "0.00",
+      "libelle": "TVA collectée"
+    },
+    {
+      "compte": "512",
+      "credit_solde": "0.00",
+      "credit_total": "3703.73",
+      "debit_solde": "2541.27",
+      "debit_total": "6245.00",
+      "libelle": "Banque"
+    },
+    {
+      "compte": "607",
+      "credit_solde": "0.00",
+      "credit_total": "37.50",
+      "debit_solde": "1838.53",
+      "debit_total": "1876.03",
+      "libelle": "Achats de marchandises"
+    },
+    {
+      "compte": "627",
+      "credit_solde": "0.00",
+      "credit_total": "0.00",
+      "debit_solde": "10.42",
+      "debit_total": "10.42",
+      "libelle": "Services bancaires et assimilés"
+    },
+    {
+      "compte": "635",
+      "credit_solde": "0.00",
+      "credit_total": "0.00",
+      "debit_solde": "250.00",
+      "debit_total": "250.00",
+      "libelle": ""
+    },
+    {
+      "compte": "706",
+      "credit_solde": "0.00",
+      "credit_total": "0.00",
+      "debit_solde": "200.00",
+      "debit_total": "200.00",
+      "libelle": "Prestations de services"
+    },
+    {
+      "compte": "707",
+      "credit_solde": "1000.00",
+      "credit_total": "1000.00",
+      "debit_solde": "0.00",
+      "debit_total": "0.00",
+      "libelle": "Ventes de marchandises"
+    }
+  ],
+  "total_credit": "9948.73",
+  "total_credit_solde": "6207.50",
+  "total_debit": "9948.73",
+  "total_debit_solde": "6207.50"
+}

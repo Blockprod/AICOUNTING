@@ -1,0 +1,39 @@
+{
+  "benefice": false,
+  "charges": [
+    {
+      "montant": "1838.53",
+      "poste": "Achats de marchandises et matières"
+    },
+    {
+      "montant": "10.42",
+      "poste": "Autres achats et charges externes"
+    },
+    {
+      "montant": "250.00",
+      "poste": "Impôts, taxes et versements assimilés"
+    }
+  ],
+  "produits": [
+    {
+      "montant": "1000.00",
+      "poste": "Ventes de produits finis, marchandises, prestations"
+    }
+  ],
+  "resultat": "-1098.95",
+  "sig": "65629.20",
+  "sig_detaillee": {
+    "excedent_brut_exploitation": "-1048.95",
+    "marge_brute": "-1038.53",
+    "masse_salariale": "0.00",
+    "resultat_avant_impot": "-1048.95",
+    "resultat_exceptionnel": "0.00",
+    "resultat_exploitation": "-1048.95",
+    "resultat_financier": "0.00",
+    "valeur_ajoutee": "-1048.95",
+    "ventes_ht": "800.00"
+  },
+  "taux_marge_nette": "-109.90",
+  "total_charges": "2098.95",
+  "total_produits": "1000.00"
+}
