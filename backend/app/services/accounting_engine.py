@@ -362,6 +362,10 @@ class AccountingEngine:
             Recette 100 € via compte 707 :
                 512 débit 100.00 | 707 crédit 83.33 | 44571 crédit 16.67
         Les comptes de tiers/banque (classes 1,2,4,5) ne sont pas TVA-és.
+
+        Rejetées (motif dans self.last_import["rejets"]) : compte manquant ou
+        invalide, classes 8/9, contrepartie égale au compte de banque,
+        opération soldée (D = C), montant nul.
         """
         entries: list[JournalEntry] = []
         # Statistiques de CET appel (en plus du cumul self.import_stats) et
@@ -380,13 +384,27 @@ class AccountingEngine:
 
         for tx in transactions:
             _count("nb_lues")
+            raw_compte = str(tx.get("compte_pcg") or "").strip()
+            if not raw_compte:
+                # Plus de compte 607 implicite : une ligne non classée n'est pas
+                # comptabilisée « au hasard » en achat de marchandises.
+                _reject(tx, "nb_comptes_invalides", "compte PCG manquant")
+                continue
             try:
-                compte = validate_account(str(tx.get("compte_pcg") or "").strip() or "607")
+                compte = validate_account(raw_compte)
             except InvalidAccountError:
                 logger.warning("Compte PCG invalide (%r) — transaction #%s ignorée",
                                tx.get("compte_pcg"), tx.get("id"))
                 _reject(tx, "nb_comptes_invalides",
                         f"compte PCG invalide : {tx.get('compte_pcg')!r}")
+                continue
+            if compte[0] in ("8", "9"):
+                _reject(tx, "nb_comptes_invalides",
+                        f"compte {compte} : classes 8 et 9 hors comptabilité générale")
+                continue
+            if compte == self.BANK_ACCOUNT:
+                _reject(tx, "nb_comptes_invalides",
+                        f"compte {compte} : contrepartie identique au compte de banque")
                 continue
             debit = q2(tx.get("debit", 0) or 0)
             credit = q2(tx.get("credit", 0) or 0)

@@ -92,6 +92,24 @@ def test_validation_complete_sans_rejet(monkeypatch):
     assert body["rejected"] == 0 and body["errors"] == []
 
 
+@pytest.mark.parametrize("compte,motif", [
+    ("", "compte PCG manquant"),
+    ("801", "classes 8 et 9"),
+    ("512", "contrepartie identique au compte de banque"),
+])
+def test_compte_rejete_au_lieu_d_un_607_par_defaut(monkeypatch, compte, motif):
+    """S2.3 : plus de compte 607 implicite ni d'écriture 512/512 ou hors bilan."""
+    body = _post_validate(monkeypatch, {"transactions": [
+        {"id": 1, "date": "2025-03-01", "libelle": "LIGNE", "debit": 50.0,
+         "credit": 0.0, "compte_pcg": compte},
+        {**MIXED_PAYLOAD["transactions"][0], "id": 2},
+    ]}).json()
+    assert body["entries_created"] == 1
+    assert body["invalid_accounts"] == 1
+    assert motif in {e["id"]: e["raison"] for e in body["errors"]}[1]
+    assert all("607" not in str(e) or e["id"] != 1 for e in body["errors"])
+
+
 @pytest.mark.parametrize("item", [
     {"id": 1, "date": "2025-03-01", "libelle": "A", "debit": 10.0, "credit": 0.0,
      "compte_pcg": "607", "validated": False},

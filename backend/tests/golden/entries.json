@@ -128,29 +128,6 @@
     "piece": "CSV-6"
   },
   {
-    "date": "2025-01-16",
-    "libelle": "VIREMENT SALAIRE JANVIER",
-    "lines": [
-      [
-        "607",
-        "D",
-        "1750.00"
-      ],
-      [
-        "44566",
-        "D",
-        "350.00"
-      ],
-      [
-        "512",
-        "C",
-        "2100.00"
-      ]
-    ],
-    "numero": 7,
-    "piece": "CSV-7"
-  },
-  {
     "date": "2025-01-20",
     "libelle": "PRLV SEPA DGFIP IMPOTS TVA",
     "lines": [
@@ -170,7 +147,7 @@
         "300.00"
       ]
     ],
-    "numero": 8,
+    "numero": 7,
     "piece": "CSV-8"
   },
   {
@@ -193,7 +170,7 @@
         "12.50"
       ]
     ],
-    "numero": 9,
+    "numero": 8,
     "piece": "CSV-9"
   },
   {
@@ -216,7 +193,7 @@
         "1.23"
       ]
     ],
-    "numero": 10,
+    "numero": 9,
     "piece": "CSV-10"
   },
   {
@@ -239,7 +216,7 @@
         "30.00"
       ]
     ],
-    "numero": 11,
+    "numero": 10,
     "piece": "CSV-11"
   }
 ]

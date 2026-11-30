@@ -1,8 +1,8 @@
 {
-  "benefice": false,
+  "benefice": true,
   "charges": [
     {
-      "montant": "1838.53",
+      "montant": "88.53",
       "poste": "Achats de marchandises et matières"
     },
     {
@@ -20,19 +20,19 @@
       "poste": "Ventes de produits finis, marchandises, prestations"
     }
   ],
-  "resultat": "-1298.95",
+  "resultat": "451.05",
   "sig_detaillee": {
-    "excedent_brut_exploitation": "-1048.95",
-    "marge_brute": "-1038.53",
+    "excedent_brut_exploitation": "701.05",
+    "marge_brute": "711.47",
     "masse_salariale": "0.00",
-    "resultat_avant_impot": "-1048.95",
+    "resultat_avant_impot": "701.05",
     "resultat_exceptionnel": "0.00",
-    "resultat_exploitation": "-1048.95",
+    "resultat_exploitation": "701.05",
     "resultat_financier": "0.00",
-    "valeur_ajoutee": "-1048.95",
+    "valeur_ajoutee": "701.05",
     "ventes_ht": "800.00"
   },
-  "taux_marge_nette": "-162.37",
-  "total_charges": "2098.95",
+  "taux_marge_nette": "56.38",
+  "total_charges": "348.95",
   "total_produits": "800.00"
 }

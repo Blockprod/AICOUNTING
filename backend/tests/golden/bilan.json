@@ -1,13 +1,13 @@
 {
   "actif": [
     {
-      "brut": "1367.28",
-      "net": "1367.28",
+      "brut": "1017.28",
+      "net": "1017.28",
       "poste": "Autres créances"
     },
     {
-      "brut": "2541.27",
-      "net": "2541.27",
+      "brut": "4641.27",
+      "net": "4641.27",
       "poste": "Disponibilités (banque, caisse)"
     }
   ],
@@ -24,11 +24,11 @@
       "poste": "Dettes fiscales et sociales"
     },
     {
-      "montant": "-1298.95",
-      "poste": "Résultat de l'exercice (perte)"
+      "montant": "451.05",
+      "poste": "Résultat de l'exercice (bénéfice)"
     }
   ],
-  "resultat_net": "-1298.95",
-  "total_actif": "3908.55",
-  "total_passif": "3908.55"
+  "resultat_net": "451.05",
+  "total_actif": "5658.55",
+  "total_passif": "5658.55"
 }
