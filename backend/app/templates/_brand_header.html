@@ -1,75 +1,30 @@
-{# AICOUNTING — « page patron » : en-tête brandé de PAGE 1 (flux du document).
+{# AICCOUNTING — EN-TÊTE BRANDÉ « écran » (aperçu HTML uniquement)
 
-   ⚠️ Ce bloc est INCLUS par les 4 templates INPI (bilan, compte_resultat,
-   pv_ag, confidentialite) via {% include "_brand_header.html" %} au début de
-   leur block `content`. Le block `brand_header` de _base.html reste vide
-   (rétrocompatibilité des tests existants sur la structure du gabarit).
+   ⚠️ CONTENU STRICTEMENT MINIMAL, exigence propriétaire :
+        LOGO (img data-URI, hauteur 44px) ou MONOGRAMME, puis NOM DE LA SOCIÉTÉ.
+        AUCUNE adresse, AUCUNE ville, AUCUN RCS, AUCUN SIRET, AUCUNE TVA,
+        AUCUNE mention (« Document INPI », « dépôt légal », capital, etc.).
 
-   - Bandeau PREMIUM : dégradé bleu marine linéaire (135deg, #1e3a8a -> #1e40af),
-     texte blanc, padding généreux — rendu comparable cabinet d'expertise comptable.
-   - Logo : SI company.logo_data_uri non vide -> <img> hauteur 44px sur pastille
-     blanche (height:44px conservé pour la régression tests) ;
-     SINON monogramme carré 44px fond #1e3a8a, initiales de company.name blanches centrées.
-   - Nom de la société EN GRAND (blanc, 22pt) à droite du logo.
-   - Bloc coordonnées compact (blanc translucide ~9-10pt) : forme juridique +
-     capital, adresse, ville, RCS, SIRET, N° TVA.
-   - CSS INLINE simple, compatible WeasyPrint ET Chromium/Playwright.
-     NB : le bandeau est tiré au bord via negative margins calés sur les
-     marges Playwright (top 25mm / left/right 15mm) et neutralisé à
-     l'impression (@media print) pour WeasyPrint, où le @page margin gère déjà
-     l'espace — aucune casse de pagination dans les deux moteurs.
-   - L'en-tête/pied RÉPÉTÉS sur chaque page du PDF sont gérés par build_brand()
-     (headerTemplate/footerTemplate Chromium, @page margin boxes WeasyPrint).
-     LIMITATION CONNUE : si Chromium n'affiche pas l'image data-URI dans son
-     headerTemplate, dégradation acceptée = en-tête texte répété sur chaque
-     page + logo visible uniquement ici, en page 1. #}
+   - Visible dans l'aperçu HTML (une seule fois, en tête du document).
+   - MASQUÉ à l'impression via _base.html :
+         @media print { .flow-brand { display: none !important; } }
+     → le PDF n'utilise QUE le headerTemplate Chromium construit par
+       build_brand() (logo + nom, répété sur chaque page) : plus jamais de
+       bandeau rendu DEUX fois.
+   - Le monogramme réutilise les classes de la charte (.brand-banner fond
+     #1e3a8a, texte blanc) pour rester cohérent avec le style « cartes ». #}
 {% set _c = company if company else {} %}
 {% set _logo = _c.get('logo_data_uri', '') or '' %}
 {% set _name = _c.get('name') or 'Société' %}
-{# Bandeau PREMIUM — dégradé bleu marine, texte blanc (CSS 100% inline).
-   Les negative margins (-25mm top / -15mm latéraux) sont CALÉS sur les marges
-   Playwright de html_to_pdf (top:25mm, left/right:15mm) : le bandeau bleuté
-   est ainsi tiré jusqu'au bord de la page A4, comme dans un document de
-   cabinet. En screen preview (aperçu HTML .page padding 18mm/16mm), ils sont
-   neutralisés par la classe .brand-banner ci-dessous pour ne jamais déborder.
-   L'espacement du corps reste assuré par margin-bottom:20mm. #}
-<style>
-  /* Aperçu écran : pas de débordement hors du conteneur .page */
-  .brand-banner { margin: 0 0 20mm 0 !important; }
-  @media print {
-    /* WeasyPrint (@page margin 15mm/12mm) : bandeau interne, spacing modéré */
-    .brand-banner { margin: 0 0 8mm 0 !important; }
-    .brand-coords { opacity: 1 !important; color: #e0e7ff !important; }
-  }
-</style>
-<div class="brand-banner" style="background: linear-gradient(135deg, #1e3a8a 0%, #1e40af 100%);
-            color: white;
-            padding: 25px 30px;
-            margin: -25mm -15mm 20mm -15mm;
-            display: flex;
-            align-items: center;
-            gap: 20px;">
-  <div style="flex-shrink: 0;">
-    {% if _logo %}
-    <img src="{{ _logo }}" alt="Logo {{ _name }}" style="height:44px; width:auto; display:block; background: white; padding: 8px; border-radius: 4px;">
-    {% else %}
-    {# Monogramme stylisé (aucun logo fourni) : initiales blanches sur carré bleu #}
-    <div style="width:44px; height:44px; background:#1e3a8a; color:#ffffff; font-weight:700; font-size:16pt; text-align:center; line-height:44px; border:1px solid rgba(255,255,255,.45);">{{ (_name | upper)[:2] }}</div>
-    {% endif %}
-  </div>
-  <div>
-    {# Nom de la société EN GRAND, blanc, à droite du logo #}
-    <div style="font-size: 22pt; font-weight: 700; line-height: 1.15; margin-bottom: 4px; letter-spacing: -0.01em;">{{ _name }}</div>
-    {# Bloc coordonnées compact — blanc translucide (opaque en WeasyPrint via @media print) #}
-    <div class="brand-coords" style="font-size: 10pt; opacity: 0.9; line-height: 1.45;">
-      <span>{{ _c.get('legal_form') or '—' }} au capital de {{ _c.get('capital') or '—' }} €</span>
-    </div>
-    <div class="brand-coords" style="font-size: 10pt; opacity: 0.9; line-height: 1.45;">
-      {% if _c.get('address') %}<span>{{ _c.get('address') }}</span>{% endif %}
-      {% if _c.get('city') %}<span>{% if _c.get('address') %}, {% endif %}{{ _c.get('city') }}</span>{% endif %}
-    </div>
-    <div class="brand-coords" style="font-size: 9pt; opacity: 0.8; margin-top: 4px; line-height: 1.4;">
-      <span>RCS {{ _c.get('rcs') or '—' }} — SIRET {{ _c.get('siret') or '—' }} — TVA {{ _c.get('vat_number') or '—' }}</span>
-    </div>
-  </div>
+<div class="flow-brand" style="display:flex; align-items:center; gap:14px;
+             padding:0 0 12px 0; margin:0 0 16px 0;
+             border-bottom:2px solid #1e3a8a;">
+  {% if _logo %}
+  <img src="{{ _logo }}" alt="Logo {{ _name }}" style="height:44px; width:auto; display:block;">
+  {% else %}
+  {# Monogramme (aucun logo fourni) : initiales blanches sur carré bleu marine #}
+  <div class="brand-banner" style="width:44px; height:44px; background:#1e3a8a; color:#ffffff;
+       font-weight:700; font-size:15pt; line-height:44px; text-align:center;">{{ (_name | upper)[:2] }}</div>
+  {% endif %}
+  <div style="font-size:20pt; font-weight:700; color:#1e3a8a; line-height:1.2;">{{ _name }}</div>
 </div>

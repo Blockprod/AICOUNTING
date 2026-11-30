@@ -1,19 +1,34 @@
 {% extends "_base.html" %}
+{# AICCOUNTING — Mention de confidentialité (document diffusion restreinte)
+
+   Typographie §1 : Arial/Helvetica, gras réel 400/700, letter-spacing normal.
+   Paragraphes ALIGNÉS À GAUCHE (text-align: justify INTERDIT).
+   Aucun en-tête/pied in-flow : l'en-tête et le pied du PDF sont exclusivement
+   portés par headerTemplate/footerTemplate Chromium (build_brand).
+#}
 {% block title %}Déclaration de confidentialité{% endblock %}
 {% block brand_header %}{% include "_brand_header.html" %}{% endblock %}
-{% block doc_title %}MENTION DE CONFIDENTIALITÉ — DOCUMENT DIFFUSION RESTREINTE{% endblock %}
 {% block extra_style %}
-.conf-block { text-align: justify; }
-.conf-block h3 { color:#1e3a8a; }
+  .conf-block { text-align: left; }
+  .conf-block p { text-align: left; margin: 0 0 10px 0; }
+  .doc-title { text-align: center; font-size: 15pt; font-weight: 700; color: #1e3a8a;
+               margin: 6px 0 16px 0; }
+  .conf-foot { font-size: 10pt; margin-top: 16px; }
 {% endblock %}
+
+{% set _c  = company if company else {} %}
+{% set _fy = fiscal_year if fiscal_year else {} %}
+
 {% block content %}
-<span class="stamp">CONFIDENTIEL — DIFFUSION RESTREINTE</span>
+<h1 class="doc-title">MENTION DE CONFIDENTIALITÉ — DOCUMENT DIFFUSION RESTREINTE</h1>
+
+<p><span class="stamp">CONFIDENTIEL — DIFFUSION RESTREINTE</span></p>
 
 <h2 class="section">Objet</h2>
 <div class="conf-block">
 <p>Le présent document ainsi que les états financiers qui y sont annexés (bilan, compte de résultat,
-annexe, grand livre, FEC) relatifs à la société <strong>{{ company.name }}</strong>, exercice
-{{ fiscal_year.start_date | default("—") }} → {{ fiscal_year.end_date | default("—") }},
+annexe, grand livre, FEC) relatifs à la société <strong>{{ _c.get('name', 'la société') }}</strong>,
+exercice {{ _fy.get('start_date', '—') }} → {{ _fy.get('end_date', '—') }},
 revêtent un caractère strictement confidentiel.</p>
 </div>
 
@@ -29,11 +44,10 @@ revêtent un caractère strictement confidentiel.</p>
 jusqu'à 2 ans d'emprisonnement et 300 000 € d'amende ; recel : 5 ans et 500 000 €).</p>
 </div>
 
-<p>Fait à {{ company.city | default("_________") }}, le {{ generated_at | default("___ / ___ / ______") }}.<br>
-Pour la société <strong>{{ company.name }}</strong>, {{ company.manager | default("Le/La représentant(e) légal(e)") }}.</p>
+<p class="conf-foot">Fait à {{ _c.get('city', '_________') }}, le {{ generated_at | default('___ / ___ / ______') }}.<br>
+Pour la société <strong>{{ _c.get('name', 'la société') }}</strong>, {{ _c.get('manager', 'Le/La représentant(e) légal(e)') }}.</p>
 
 <div class="signature-zone">
   <div class="signature-box"><div class="line">Signature et cachet</div></div>
 </div>
 {% endblock %}
-{% block footer_ref %}Mention de confidentialité — secret des affaires / RGPD{% endblock %}
