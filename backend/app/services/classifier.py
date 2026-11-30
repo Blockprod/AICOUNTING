@@ -150,6 +150,21 @@ def _signed_amount(transaction: dict) -> Optional[float]:
     return None
 
 
+def _cache_key(label: str, montant: Optional[float]) -> tuple[str, str]:
+    """Clé de cache : libellé normalisé + SENS du flux (S3.4).
+
+    Le compte dépend du sens (« VIR CLIENT FACTURE » encaissé -> 707,
+    décaissé -> 607 ; remboursement vs achat) : un même libellé ne doit pas
+    réutiliser le résultat obtenu pour le sens opposé.
+    """
+    try:
+        m = float(montant) if montant not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        m = 0.0
+    sens = "+" if m > 0 else "-" if m < 0 else "0"
+    return " ".join(str(label or "").upper().split()), sens
+
+
 def classify_by_rules(libelle: str, montant: Optional[float] = None) -> dict:
     """
     Classification déterministe par mots-clés PCG (aucun LLM requis).
@@ -251,8 +266,9 @@ class TransactionClassifier:
             if confidence_threshold is not None
             else os.getenv("CONFIDENCE_THRESHOLD", os.getenv("PROMPT_CONFIDENCE_THRESHOLD", "0.90"))
         )
-        # Cache libellé -> résultat (les relevés contiennent beaucoup de doublons)
-        self._cache: dict[str, dict] = {}
+        # Cache (libellé, sens du flux) -> résultat : les relevés contiennent
+        # beaucoup de doublons, mais le compte dépend du sens (S3.4).
+        self._cache: dict[tuple[str, str], dict] = {}
         logger.info("TransactionClassifier prêt | seuil confiance = %.2f", self.confidence_threshold)
 
     # ------------------------------------------------------------------
@@ -275,8 +291,9 @@ class TransactionClassifier:
             - statut ∈ {"auto_validated", "needs_review"}
             - needs_review = True si confidence < seuil (0.90 par défaut)
         """
-        clean_key = " ".join(str(libelle or "").upper().split())
-        cached = self._cache.get(clean_key)
+        cache_key = _cache_key(libelle, montant)
+        clean_key = cache_key[0]
+        cached = self._cache.get(cache_key)
         result: Optional[dict] = dict(cached) if cached is not None else None
 
         if result is None:
@@ -309,7 +326,7 @@ class TransactionClassifier:
                     rule_res = classify_by_rules(clean_key, montant)
                     if rule_res["compte_pcg"]:
                         result = rule_res
-            self._cache[clean_key] = dict(result)
+            self._cache[cache_key] = dict(result)
 
         compte = str(result.get("compte_pcg", "")).strip()
         confidence = float(result.get("confidence", 0.0))
@@ -342,9 +359,10 @@ class TransactionClassifier:
         statut ∈ {"auto_validated", "needs_review"}
         """
         libelle = str(transaction.get("libelle", "")).strip()
-        clean_key = " ".join(libelle.upper().split())  # normalisation espaces/caisse
+        cache_key = _cache_key(libelle, _signed_amount(transaction))
+        clean_key = cache_key[0]  # normalisation espaces/casse
 
-        cached = self._cache.get(clean_key)
+        cached = self._cache.get(cache_key)
         if cached is not None:
             logger.debug("Cache hit pour hash=%s", _hash_label(clean_key))
             result = dict(cached)
@@ -381,7 +399,7 @@ class TransactionClassifier:
                         result = rule_res
             logger.debug("Classification (hash=%s) en %.2fs", _hash_label(clean_key),
                          time.perf_counter() - t0)
-            self._cache[clean_key] = dict(result)
+            self._cache[cache_key] = dict(result)
 
         confidence = float(result.get("confidence", 0.0))
         compte = str(result.get("compte_pcg", "")).strip()

@@ -121,6 +121,43 @@ def test_texte_de_repli_avec_nom_de_societe_malveillant(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# S3.4 — cache du classifieur tenant compte du sens du flux
+# ---------------------------------------------------------------------------
+class _NoLLM:
+    """LLM factice : ne doit jamais être appelé (les règles suffisent)."""
+    host, fast_model, complex_model = "http://none", "none", "none"
+
+    def classify_transaction(self, **kw):
+        return {"compte_pcg": "", "confidence": 0.0, "explication": "aucun"}
+
+
+def test_cache_classifieur_distingue_le_sens_du_flux():
+    from app.services.classifier import TransactionClassifier
+
+    clf = TransactionClassifier(llm=_NoLLM())
+    libelle = "VIR CLIENT ACME FACTURE 12"
+    encaisse = clf.classify_one({"id": 1, "libelle": libelle, "debit": 0, "credit": 1200,
+                                 "montant": 1200})
+    decaisse = clf.classify_one({"id": 2, "libelle": libelle, "debit": 500, "credit": 0,
+                                 "montant": -500})
+    assert encaisse["compte_pcg"] == "707"
+    assert decaisse["compte_pcg"] == "607"     # n'hérite plus du 707 mis en cache
+    # Même sens : le cache est toujours utilisé.
+    again = clf.classify_one({"id": 3, "libelle": libelle.lower(), "debit": 0,
+                              "credit": 10, "montant": 10})
+    assert again["compte_pcg"] == "707"
+    assert len(clf._cache) == 2
+
+
+def test_cache_classify_distingue_le_sens_du_flux():
+    from app.services.classifier import TransactionClassifier
+
+    clf = TransactionClassifier(llm=_NoLLM())
+    assert clf.classify("VIR CLIENT FACTURE 9", 300.0)["compte_pcg"] == "707"
+    assert clf.classify("VIR CLIENT FACTURE 9", -300.0)["compte_pcg"] == "607"
+
+
+# ---------------------------------------------------------------------------
 # S3.3 — timeout du rédacteur LLM
 # ---------------------------------------------------------------------------
 def test_redacteur_llm_utilise_hote_et_timeout(monkeypatch):
