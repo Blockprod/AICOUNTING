@@ -236,7 +236,18 @@ def _esc(value: object) -> str:
     return str(escape("" if value is None else str(value)))
 
 
-def build_brand(company: Optional[dict]) -> Optional[dict]:
+def _fiscal_year_end_display(fiscal_year: Optional[dict]) -> str:
+    """Fin d'exercice au format JJ/MM/AAAA (\u00b7 pied de page PDF). Cha\u00eene
+    ISO 'YYYY-MM-DD' ou objet date ; vide si absente."""
+    raw = (fiscal_year or {}).get("end_date") or ""
+    s = raw if isinstance(raw, str) else str(raw)
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return f"{s[8:10]}/{s[5:7]}/{s[0:4]}"
+    return s
+
+
+def build_brand(company: Optional[dict],
+                  fiscal_year: Optional[dict] = None) -> Optional[dict]:
     """
     Construit le dict de branding « page patron » depuis les infos société :
         {
@@ -248,9 +259,10 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
 
     EN-TÊTE MINIMAL (exigence propriétaire) : logo + nom de la société
     UNIQUEMENT — aucune adresse, ville, RCS, SIRET, TVA, capital ni mention
-    « Document INPI — dépôt légal ». PIED DE PAGE UNIQUE : nom à gauche,
-    « Page N / M » à droite. Police Arial/Helvetica (jamais Inter : absente
-    sous Windows -> synthetic bold + mots cassés à l'impression).
+    « Document INPI — dépôt légal ». PIED DE PAGE UNIQUE, centré, 8pt #718096 :
+    « NOM SOCIÉTÉ · Exercice clos le JJ/MM/AAAA · Page N / M » (fiscal_year
+    optionnel). Police Arial/Helvetica (police nommée absente = synthetic bold
+    + mots cassés à l'impression).
     """
     c = {**DEFAULT_COMPANY, **(company or {})}
     if not any(str(c.get(k, "")).strip() for k in ("name", "logo_data_uri", "rcs", "siret")):
@@ -288,17 +300,18 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
     # footerTemplate ; sans reset inline, la bordure et les pages sont
     # rognées sur ~8px → débordements/pagination cassée. D'où margin:0 +
     # largeur fixe explicite (jamais width:100% + padding).
+    fy_end = _fiscal_year_end_display(fiscal_year)
+    exercise = f" \u00b7 Exercice clos le {fy_end}" if fy_end else ""
     footer_chromium = (
         '<body style="margin:0;padding:0;">'
         "<div style=\"" + _BRAND_FONT +
         "box-sizing:border-box;width:186mm;margin:0 auto;"
-        "padding:4px 0;font-size:8pt;color:#6b7280;"
-        "letter-spacing:normal;"
-        "border-top:1px solid #e5e7eb;"
-        "display:flex;justify-content:space-between;align-items:center;\">"
-        f"<div>{name}</div>"
-        "<div>Page <span class=\"pageNumber\"></span> / "
-        "<span class=\"totalPages\"></span></div>"
+        "padding:4px 0;font-size:8pt;color:#718096;"
+        "text-align:center;letter-spacing:normal;\">"
+        f"<span>{name}{exercise} \u00b7 Page </span>"
+        '<span class="pageNumber"></span>'
+        '<span> / </span>'
+        '<span class="totalPages"></span>'
         "</div></body>"
     )
 
@@ -310,10 +323,10 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
     css_weasyprint = (
         "@page {\n"
         "  size: A4 portrait;\n"
-        "  margin-top: 24mm;\n"
-        "  margin-bottom: 15mm;\n"
-        "  margin-left: 12mm;\n"
-        "  margin-right: 12mm;\n"
+        "  margin-top: 20mm;\n"
+        "  margin-bottom: 25mm;\n"
+        "  margin-left: 15mm;\n"
+        "  margin-right: 15mm;\n"
         "  @top-center {\n"
         f"    content: \"{name}\";\n"
         "    font-family: Arial, Helvetica, sans-serif;\n"
@@ -322,11 +335,11 @@ def build_brand(company: Optional[dict]) -> Optional[dict]:
         "    width: 100%; vertical-align: bottom;\n"
         "  }\n"
         "  @bottom-center {\n"
-        f"    content: \"{name} — Page \" counter(page) \" / \" counter(pages);\n"
+        f"    content: \"{name}{exercise} · Page \" counter(page) \" / \" counter(pages);\n"
         "    font-family: Arial, Helvetica, sans-serif;\n"
-        "    font-size: 8pt; color: #6b7280;\n"
+        "    font-size: 8pt; color: #718096; text-align: center;\n"
         "    letter-spacing: normal;\n"
-        "    border-top: 1px solid #e5e7eb; width: 100%; padding-top: 1.5mm;\n"
+        "    width: 100%; padding-top: 1.5mm;\n"
         "    vertical-align: top;\n"
         "  }\n"
         "}\n"
@@ -391,10 +404,10 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
         logger.warning("WeasyPrint indisponible (%s) — repli Chromium brandé", exc)
 
     # Chromium/Playwright : headerTemplate/footerTemplate (styles INLINE
-    # obligatoires) + marges calées sur la charte « cartes » (§2) :
-    #   top 24mm     -> espace pour l'en-tête brandé logo+nom répété,
-    #   bottom 15mm  -> pied de page unique (« Page N / M »),
-    #   left/right 12mm -> respiration latérale.
+    # obligatoires) + marges calées sur la charte premium des PDF de référence :
+    #   top 20mm     -> espace pour l'en-tête brandé (logo + nom),
+    #   bottom 25mm  -> pied centré « NOM · Exercice clos le JJ/MM/AAAA · Page N/M »,
+    #   left/right 15mm -> respiration latérale identique à @page CSS.
     # Sans ces marges, Chromium ROGNNE l'en-tête et le pied de page.
     try:
         from playwright.sync_api import sync_playwright
@@ -411,10 +424,10 @@ def html_to_pdf(html: str, brand: Optional[dict] = None) -> bytes:
                     display_header_footer=bool(
                         brand.get("header_chromium") or brand.get("footer_chromium")),
                     margin={
-                        "top": "24mm",     # espace pour l'en-tête logo + nom
-                        "bottom": "15mm",  # espace pour le pied « Page N/M »
-                        "left": "12mm",
-                        "right": "12mm",
+                        "top": "20mm",     # en-tête discret (logo + nom)
+                        "bottom": "25mm",  # pied « NOM · Exercice clos le… · Page N/M »
+                        "left": "15mm",
+                        "right": "15mm",
                     },
                 )
             finally:

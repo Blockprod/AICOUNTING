@@ -1,43 +1,99 @@
 {% extends "_base.html" %}
-{# AICCOUNTING — Mention de confidentialité (document diffusion restreinte)
+{# AICCOUNTING — Mention de confidentialité (document à diffusion restreinte) PREMIUM
 
-   Typographie §1 : Arial/Helvetica, gras réel 400/700, letter-spacing normal.
-   Paragraphes ALIGNÉS À GAUCHE (text-align: justify INTERDIT).
-   Aucun en-tête/pied in-flow : l'en-tête et le pied du PDF sont exclusivement
-   portés par headerTemplate/footerTemplate Chromium (build_brand).
+   Charte cible :
+     - .doc-header petites capitales « DOCUMENT À DIFFUSION RESTREINTE » ;
+     - h1 28pt centré « Mention de confidentialité » ;
+     - bandeau CONFIDENTIEL — DIFFUSION RESTREINTE (.stamp fond #fff5f5, bordure #fc8181) ;
+     - sections numérotées 1-6 avec fondements légaux (h2) ;
+     - encadré SIGNATURE ET CACHET.
+   Paragraphes ALIGNÉS À GAUCHE (aucun texte étiré sur les fins de ligne).
+   Aucun en-tête/pied in-flow : header/footer = templates Chromium (build_brand).
 #}
 {% block title %}Déclaration de confidentialité{% endblock %}
 {% block brand_header %}{% include "_brand_header.html" %}{% endblock %}
 {% block extra_style %}
-  .conf-block { text-align: left; }
-  .conf-block p { text-align: left; margin: 0 0 10px 0; }
-  .doc-title { text-align: center; font-size: 15pt; font-weight: 700; color: #1e3a8a;
-               margin: 6px 0 16px 0; }
-  .conf-foot { font-size: 10pt; margin-top: 16px; }
+  .conf-band { text-align: center; margin: 0 0 28px 0; }
+  .conf-block p { text-align: left; margin: 0 0 12px 0; color: #2d3748; }
+  .conf-legal { font-size: 9pt; color: #718096; margin-top: 4px; }
+  .conf-foot { font-size: 10pt; color: #4a5568; margin-top: 24px; }
+  .sign-frame {
+    margin-top: 32px;
+    border: 2px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 24px;
+    text-align: center;
+  }
+  .sign-frame .label {
+    font-size: 9pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #4a5568;
+    margin-bottom: 48px;
+  }
+  .sign-frame .line {
+    border-top: 1px solid #cbd5e0;
+    width: 60%;
+    margin: 32px auto 8px auto;
+    padding-top: 8px;
+    font-size: 9pt;
+    color: #718096;
+  }
 {% endblock %}
 
 {% set _c  = company if company else {} %}
 {% set _fy = fiscal_year if fiscal_year else {} %}
 
+{% set _fy_start_raw = _fy.get('start_date', '') or '' %}
+{% set _fy_end_raw   = _fy.get('end_date', '') or '' %}
+{% set _fy_start = _fy_start_raw if _fy_start_raw is string else (_fy_start_raw | string) %}
+{% set _fy_end   = _fy_end_raw if _fy_end_raw is string else (_fy_end_raw | string) %}
+{% set _fy_start_display = _fy_start[8:10] ~ '/' ~ _fy_start[5:7] ~ '/' ~ _fy_start[0:4] if (_fy_start | length >= 10 and _fy_start[4] == '-') else _fy_start %}
+{% set _fy_end_display   = _fy_end[8:10] ~ '/' ~ _fy_end[5:7] ~ '/' ~ _fy_end[0:4] if (_fy_end | length >= 10 and _fy_end[4] == '-') else _fy_end %}
+
 {% block content %}
-<h1 class="doc-title">MENTION DE CONFIDENTIALITÉ — DOCUMENT DIFFUSION RESTREINTE</h1>
+<div class="doc-header">DOCUMENT À DIFFUSION RESTREINTE</div>
+<h1>Mention de confidentialité</h1>
 
-<p><span class="stamp">CONFIDENTIEL — DIFFUSION RESTREINTE</span></p>
+<p class="conf-band"><span class="stamp">Confidentiel — Diffusion restreinte</span></p>
 
-<h2 class="section">Objet</h2>
+<h2>1 Objet du document</h2>
 <div class="conf-block">
 <p>Le présent document ainsi que les états financiers qui y sont annexés (bilan, compte de résultat,
 annexe, grand livre, FEC) relatifs à la société <strong>{{ _c.get('name', 'la société') }}</strong>,
-exercice {{ _fy.get('start_date', '—') }} → {{ _fy.get('end_date', '—') }},
+exercice {{ _fy_start_display }} → {{ _fy_end_display }},
 revêtent un caractère strictement confidentiel.</p>
 </div>
 
-<h2 class="section">Portée de la confidentialité</h2>
+<h2>2 Destinataires habilités</h2>
 <div class="conf-block">
-{{ confidentiality_html | safe if confidentiality_html else "Ces informations sont destinées exclusivement aux personnes habilitées : associés, dirigeants, expert-comptable, commissaire aux comptes le cas échéant, établissements bancaires et administrations fiscales et sociales. Toute reproduction, diffusion, communication à des tiers non autorisés, extraction ou publication, totale ou partielle, est interdite sans accord écrit préalable de la direction. Elles sont protégées au titre du secret des affaires (loi n°2018-670 du 30 juillet 2018, art. L.151-1 et suivants du code de commerce), du RGPD (règlement UE 2016/679) pour les données personnelles qu'elles peuvent contenir, et des obligations déontologiques pesant sur les professionnels intervenant." }}
+<p>Ces informations sont destinées exclusivement aux personnes habilitées : associés, dirigeants,
+expert-comptable, commissaire aux comptes le cas échéant, établissements bancaires et
+administrations fiscales et sociales.</p>
 </div>
 
-<h2 class="section">Sanctions</h2>
+<h2>3 Interdiction de reproduction et de diffusion</h2>
+<div class="conf-block">
+{{ confidentiality_html | safe if confidentiality_html else "Toute reproduction, diffusion, communication à des tiers non autorisés, extraction ou publication, totale ou partielle, est interdite sans accord écrit préalable de la direction." }}
+</div>
+
+<h2>4 Fondements légaux — secret des affaires</h2>
+<div class="conf-block">
+<p>Les informations couvertes par la présente mention sont protégées au titre du secret des affaires
+(loi n°2018-670 du 30 juillet 2018, art. L.151-1 et suivants du code de commerce).</p>
+<p class="conf-legal">Art. L.151-1 à L.151-6 du code de commerce — loi n°2018-670 du 30 juillet 2018.</p>
+</div>
+
+<h2>5 Fondements légaux — données personnelles (RGPD)</h2>
+<div class="conf-block">
+<p>Les données à caractère personnel éventuellement contenues dans ces documents sont traitées et
+protégées conformément au RGPD (règlement UE 2016/679) et à la loi Informatique et Libertés, et des
+obligations déontologiques pesant sur les professionnels intervenant.</p>
+<p class="conf-legal">Règlement (UE) 2016/679 — RGPD ; loi n°78-17 du 6 janvier 1978.</p>
+</div>
+
+<h2>6 Sanctions</h2>
 <div class="conf-block">
 <p>Toute violation de cette obligation de confidentialité expose son auteur à des poursuites civiles
 (dommages et intérêts, astreinte) et, le cas échéant, pénales (art. L.151-6 du code de commerce :
@@ -47,7 +103,8 @@ jusqu'à 2 ans d'emprisonnement et 300 000 € d'amende ; recel : 5 ans et 500 0
 <p class="conf-foot">Fait à {{ _c.get('city', '_________') }}, le {{ generated_at | default('___ / ___ / ______') }}.<br>
 Pour la société <strong>{{ _c.get('name', 'la société') }}</strong>, {{ _c.get('manager', 'Le/La représentant(e) légal(e)') }}.</p>
 
-<div class="signature-zone">
-  <div class="signature-box"><div class="line">Signature et cachet</div></div>
+<div class="sign-frame">
+  <div class="label">Signature et cachet</div>
+  <div class="line">Le/La représentant(e) légal(e)</div>
 </div>
 {% endblock %}
