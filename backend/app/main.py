@@ -17,7 +17,9 @@ Endpoints :
     GET  /api/v1/documents/export-pdf     -> Dossier complet en PDF
 
 Exécution :
-    uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+    uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+    (application locale : n'écouter sur le réseau, ex. 0.0.0.0, qu'avec
+    AICOUNTING_API_TOKEN défini — décision D15)
 """
 
 from __future__ import annotations
@@ -1165,7 +1167,10 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "app.main:app",
-        host=os.getenv("API_HOST", "0.0.0.0"),
+        # Local par défaut : les relevés bancaires ne sont pas exposés au
+        # réseau (l'authentification est désactivée quand aucun jeton n'est
+        # défini). Écouter sur le réseau exige un API_HOST explicite.
+        host=os.getenv("API_HOST", "127.0.0.1"),
         port=int(os.getenv("API_PORT", "8000")),
         reload=os.getenv("API_RELOAD", "false").lower() in ("1", "true", "yes"),
     )

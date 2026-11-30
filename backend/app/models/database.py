@@ -447,7 +447,9 @@ class DatabaseService:
         if ok:
             tables = [r["name"] for r in await self.fetch_all(
                 "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-        return {"connected": ok, "mode": self.mode, "path": str(self.path),
+        # Pas de chemin de fichier : /health est public (sans jeton) et ne doit
+        # pas révéler l'emplacement de la base sur le disque.
+        return {"connected": ok, "mode": self.mode,
                 "tables": tables, "prisma_available": self.prisma is not None}
 
 
