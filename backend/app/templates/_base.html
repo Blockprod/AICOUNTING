@@ -1,0 +1,104 @@
+{# AICCOUNTING — gabarit commun documents INPI (A4, @media print)
+
+   TYPOGRAPHIE SANS ARTÉFACTS (spécification PDF Chromium/Playwright) :
+     - font-family: Arial, Helvetica, sans-serif  → gras RÉEL partout
+       (Inter est absent de Windows : le browser synthétise alors le gras et
+        les <th> letter-spaced rendent des mots « cassés » type « T O TAL PA SS IF »).
+     - letter-spacing: normal !important sur TOUS les éléments.
+     - font-weight autorisés : 400 et 700 UNIQUEMENT (jamais 500/600/800).
+     - Aucun text-align: justify, aucun font-variant-numeric: tabular-nums.
+     - body 10.5pt / line-height 1.5 / color #1a1a1a.
+   EN-TÊTE / PIED UNIQUES :
+     - l'aperçu écran affiche le bloc brandé .flow-brand (_brand_header.html) ;
+     - à l'impression, .flow-brand est MASQUÉ (@media print ci-dessous) : le PDF
+       ne garde que le headerTemplate/footerTemplate Chromium construits par
+       build_brand() → en-tête logo+nom UNE fois par page, pied unique. #}
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>{% block title %}Document{% endblock %} — {{ company.name if company else "AICOUNTING" }}</title>
+<style>
+  /* ---------- BASE : Arial/Helvetica, gras réel, aucun letter-spacing ---------- */
+  * {
+    box-sizing: border-box;
+    letter-spacing: normal !important;
+    word-spacing: normal !important;
+    font-variant-numeric: normal !important;
+  }
+  html { margin: 0; padding: 0; }
+  body {
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.5;
+    color: #1a1a1a;
+    font-weight: 400;
+    text-align: left;          /* JAMAIS de texte justifié */
+    background: #f3f4f6;
+    margin: 0;
+    padding: 0;
+  }
+  h1, h2, h3, h4, p, td, th, div, span, li, strong, b, em {
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  strong, b { font-weight: 700; }
+  h1 { font-size: 20pt; font-weight: 700; color: #1e3a8a; text-align: center; margin: 0 0 14px 0; }
+  h2 { font-size: 14pt; font-weight: 700; color: #1e3a8a; margin: 18px 0 10px 0;
+       border-bottom: 2px solid #1e3a8a; padding-bottom: 4px; }
+  h3 { font-size: 12pt; font-weight: 700; color: #374151; margin: 14px 0 6px 0; }
+
+  /* ---------- PAGE / CONTENEUR ---------- */
+  .page { background: #fff; width: 210mm; min-height: 297mm; margin: 10mm auto;
+          padding: 14mm 12mm; }
+
+  /* ---------- TABLEAUX (langage « cartes » du modèle cible) ---------- */
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 10pt;
+          border: 1px solid #d9e2ec; }
+  th { padding: 8px; text-align: left; font-weight: 700; font-size: 8pt;
+       text-transform: uppercase; background: #b8cce4; color: #1e3a8a;
+       border: 1px solid #d9e2ec; }
+  td { padding: 7px 8px; border: 1px solid #d9e2ec; vertical-align: top; }
+  td.num, th.num, td.numeric { text-align: right; font-weight: 400; }
+  tr.total td { font-weight: 700; border-top: 2px solid #1e3a8a; }
+
+  /* ---------- RÉSULTATS MIS EN VALEUR ---------- */
+  .result-box { margin: 22px 0; padding: 18px; border-radius: 6px; text-align: center;
+                font-size: 16pt; font-weight: 700; }
+  .result-positive { background-color: #d1fae5; color: #065f46; border: 2px solid #10b981; }
+  .result-negative { background-color: #fee2e2; color: #991b1b; border: 2px solid #ef4444; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; }
+  .signature-zone { margin-top: 14mm; display: flex; justify-content: space-between; }
+  .signature-box { width: 45%; text-align: center; font-size: 10pt; color: #1a1a1a;
+                   font-weight: 700; }
+  .signature-box .line { border-top: 1px solid #333; margin-top: 16mm; padding-top: 2mm; }
+  .stamp { color: #b91c1c; border: 2px dashed #b91c1c; padding: 2mm 4mm;
+           display: inline-block; font-size: 9pt; font-weight: 700; }
+
+  /* ---------- Impression A4 ---------- */
+  @media print {
+    @page { size: A4 portrait; margin: 24mm 12mm 15mm 12mm; }
+    body { background: #fff; }
+    .page { width: auto; min-height: auto; margin: 0; padding: 0; }
+    /* EN-TÊTE BRANDÉ DU FLUX MASQUÉ À L'IMPRESSION : le PDF n'utilise QUE le
+       headerTemplate Chromium (logo + nom), jamais deux fois le même bandeau. */
+    .flow-brand { display: none !important; }
+    h2, h3 { page-break-after: avoid; }
+    table { page-break-inside: auto; }
+    table tr { page-break-inside: avoid; }
+    thead { display: table-header-group; }
+    .result-box { page-break-inside: avoid; }
+    .signature-zone { page-break-inside: avoid; }
+  }
+</style>
+<style>{% block extra_style %}{% endblock %}</style>
+</head>
+<body>
+<div class="page">
+  {# En-tête brandé « écran » (visible une fois dans l'aperçu HTML, masqué en
+     print) — activé par chaque document INPI via {% include "_brand_header.html" %}. #}
+  {% block brand_header %}{% endblock %}
+  {% block content %}{% endblock %}
+</div>
+</body>
+</html>

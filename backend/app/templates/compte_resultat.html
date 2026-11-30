@@ -1,0 +1,117 @@
+{% extends "_base.html" %}
+{# AICCOUNTING — COMPTE DE RÉSULTAT au format « CARTES » (même langage visuel
+   que le bilan : bandeau bleu marine, colhead bleu clair, sections .sect,
+   sous-postes .item, totaux .total avec filet, bordures fines #d9e2ec,
+   aucun zebra, montants à droite 9pt).
+
+   - En-tête brandé = _brand_header.html (.flow-brand, écran uniquement ; masqué
+     en print → PDF = headerTemplate logo + nom sur chaque page).
+   - Aucun pied de page in-flow.
+   - Seuls les postes NON VIDES sont affichés ; les totaux restent obligatoires.
+#}
+{% block title %}Compte de résultat{% endblock %}
+{% block brand_header %}{% include "_brand_header.html" %}{% endblock %}
+{% block extra_style %}
+  table.card { width: 100%; border-collapse: collapse; border: 1px solid #d9e2ec;
+               margin: 0 0 20px 0; font-size: 9pt; background: #ffffff; }
+  table.card td, table.card th { border: 1px solid #d9e2ec; }
+  th.band { background: #1e3a8a; color: #ffffff; text-align: center; font-weight: 700;
+            font-size: 13pt; padding: 10px; text-transform: uppercase;
+            border-color: #1e3a8a; }
+  tr.colhead th { background: #b8cce4; color: #1e3a8a; font-weight: 700; font-size: 8pt;
+                  text-transform: uppercase; padding: 8px; text-align: left; }
+  tr.colhead th.num { text-align: right; }
+  td.sect { font-weight: 700; font-size: 9.5pt; color: #1e3a8a; text-transform: uppercase;
+            padding: 8px; background: #ffffff; }
+  td.item { font-weight: 400; font-size: 9pt; color: #4a6785;
+            padding: 6px 8px 6px 14px; background: #ffffff; }
+  td.money { text-align: right; font-size: 9pt; font-weight: 400; white-space: nowrap; }
+  tr.total td { font-weight: 700; font-size: 9.5pt; color: #1e3a8a; background: #ffffff;
+                border-top: 2px solid #1e3a8a; padding: 8px; }
+  .cr-note { text-align: center; font-size: 9pt; color: #4a6785; }
+{% endblock %}
+
+{% set _c    = cr if cr else {} %}
+{% set _prod = _c.get('produits') or [] %}
+{% set _chg  = _c.get('charges') or [] %}
+{% set _sig  = _c.get('sig_detaillee') or {} %}
+{% set _zero = '0.00' %}
+{% set _fy   = fiscal_year if fiscal_year else {} %}
+
+{% block content %}
+<h2 class="section">COMPTE DE RÉSULTAT — {{ _fy.get('label', 'Exercice') }}</h2>
+
+{# ==================== PRODUITS ==================== #}
+<table class="card">
+  <tr><th colspan="2" class="band">PRODUITS</th></tr>
+  <tr class="colhead">
+    <th>Poste</th>
+    <th class="num">Exercice (€)</th>
+  </tr>
+  {% for r in _prod %}
+    {% set m = (r.montant | string) %}
+    {% if m not in ('0.00', '0', '', 'None', '-0.00') %}
+    <tr><td class="item">{{ r.poste }}</td><td class="money">{{ r.montant }}</td></tr>
+    {% endif %}
+  {% endfor %}
+  <tr class="total"><td>TOTAL PRODUITS</td><td class="money">{{ _c.get('total_produits', _zero) }}</td></tr>
+</table>
+
+{# ==================== CHARGES ==================== #}
+<table class="card">
+  <tr><th colspan="2" class="band">CHARGES</th></tr>
+  <tr class="colhead">
+    <th>Poste</th>
+    <th class="num">Exercice (€)</th>
+  </tr>
+  {% for r in _chg %}
+    {% set m = (r.montant | string) %}
+    {% if m not in ('0.00', '0', '', 'None', '-0.00') %}
+    <tr><td class="item">{{ r.poste }}</td><td class="money">{{ r.montant }}</td></tr>
+    {% endif %}
+  {% endfor %}
+  <tr class="total"><td>TOTAL CHARGES</td><td class="money">{{ _c.get('total_charges', _zero) }}</td></tr>
+</table>
+
+{# ==================== SIG ==================== #}
+<table class="card">
+  <tr><th colspan="2" class="band">SIG</th></tr>
+  <tr class="colhead">
+    <th>SIG</th>
+    <th class="num">Montant (€)</th>
+  </tr>
+  {% for row in [
+      ('Chiffre d\u2019affaires', _sig.get('ventes_ht')),
+      ('Marge brute', _sig.get('marge_brute')),
+      ('Valeur ajoutée', _sig.get('valeur_ajoutee')),
+      ('Excédent brut d\u2019exploitation', _sig.get('excedent_brut_exploitation')),
+      ('Résultat d\u2019exploitation', _sig.get('resultat_exploitation')),
+      ('Résultat financier', _sig.get('resultat_financier')),
+      ('Résultat exceptionnel', _sig.get('resultat_exceptionnel'))] %}
+    {% if row[1] is not none and (row[1] | string) != '' %}
+    <tr><td class="item">{{ row[0] }}</td><td class="money">{{ row[1] }}</td></tr>
+    {% endif %}
+  {% endfor %}
+</table>
+
+{# ---------------- RÉSULTAT NET MIS EN VALEUR ---------------- #}
+{% set _r_raw = (_c.get('resultat', _zero) | string | replace(' ', '') | replace(',', '.')) %}
+{% set _r_digits = _r_raw.replace('.', '').replace('-', '').replace('+', '') %}
+{% set _r_ok = (_r_raw | length > 0) and (_r_digits | length > 0) and (_r_raw[0] in '0123456789-+') %}
+{% set _r = (_r_raw | float) if _r_ok else 0 %}
+<div class="result-box {{ 'result-positive' if _r >= 0 else 'result-negative' }}">
+  <div style="font-size:11pt; font-weight:700; text-transform:uppercase; margin-bottom:6px;">
+    Résultat net de l'exercice {{ '— Bénéfice' if _r >= 0 else '— Perte' }}
+  </div>
+  <div>{{ _c.get('resultat', _zero) }} €</div>
+</div>
+
+<p class="cr-note">Seuil indicatif d'imputation de rémunération du dirigeant (SIG) :
+  {{ _c.get('sig', '—') }} € — Taux de marge nette : {{ _c.get('taux_marge_nette', '—') }} %</p>
+
+{# ---------------- SIGNATURES ---------------- #}
+<div class="signature-zone">
+  <div class="signature-box"><div class="line">Le Président / La Direction</div></div>
+  <div class="signature-box"><div class="line">L'Expert-Comptable</div></div>
+</div>
+{% endblock %}

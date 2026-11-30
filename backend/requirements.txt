@@ -1,0 +1,33 @@
+# =============================================================
+# AICOUNTING - Backend Python (FastAPI)
+# pip install -r requirements.txt
+# =============================================================
+
+# API
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12          # upload de fichiers (POST /upload-csv)
+pydantic>=2.9.0
+
+# Données / parsing CSV bancaire
+pandas>=2.2.0
+
+# LLM local (classification PCG + rédaction documents via Ollama)
+ollama>=0.4.0
+httpx>=0.27.0
+
+# Configuration
+python-dotenv>=1.0.0
+
+# Base de données (Prisma/SQLite)
+prisma>=0.15.0                    # pip install prisma && prisma generate
+aiosqlite>=0.20.0                 # fallback async SQLite (init_db)
+
+# Documents INPI (HTML Jinja2 -> PDF A4)
+jinja2>=3.1.0
+weasyprint>=62.0                  # export PDF préféré (dépendances système : pango/cairo, absent sous Windows)
+playwright>=1.48.0                # repli PDF Chromium headless (même rendu que l'aperçu ; après install : python -m playwright install chromium)
+pypdf>=5.1.0                      # fusion des pages du dossier complet + extraction texte (tests anti-troncature)
+
+# Tests
+pytest>=8.0.0

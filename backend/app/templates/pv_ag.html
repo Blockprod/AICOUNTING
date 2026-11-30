@@ -1,0 +1,94 @@
+{% extends "_base.html" %}
+{# AICCOUNTING — Procès-verbal d'Assemblée générale ordinaire annuelle
+
+   Typographie §1 (Arial/Helvetica, gras réel 400/700, letter-spacing normal) :
+     - h2 bleu marine avec filet 2px #1e3a8a (défini dans _base.html) ;
+     - paragraphes ALIGNÉS À GAUCHE — le texte justifié est INTERDIT ;
+     - aucun en-tête/pied in-flow : l'en-tête du PDF est le headerTemplate
+       Chromium (logo + nom) et son pied le footerTemplate (Page N/M).
+   Le bandeau .flow-brand (aperçu écran) est masqué à l'impression.
+#}
+{% block title %}Procès-verbal d'AG{% endblock %}
+{% block brand_header %}{% include "_brand_header.html" %}{% endblock %}
+{% block extra_style %}
+  .doc-title { text-align: center; font-size: 15pt; font-weight: 700; color: #1e3a8a;
+               margin: 6px 0 18px 0; }
+  .pv-identify { font-size: 10pt; color: #1a1a1a; margin-bottom: 14px; }
+  p, li, .resolution-body { text-align: left; }
+  .resolution-body { font-size: 10.5pt; margin: 0 0 12px 0; }
+  table.card { width: 100%; border-collapse: collapse; border: 1px solid #d9e2ec;
+               margin: 14px 0 20px 0; font-size: 9pt; background: #ffffff; }
+  table.card td, table.card th { border: 1px solid #d9e2ec; padding: 7px 8px; }
+  tr.colhead th { background: #b8cce4; color: #1e3a8a; font-weight: 700; font-size: 8pt;
+                  text-transform: uppercase; text-align: left; }
+  tr.colhead th.num { text-align: right; }
+  td.item { font-weight: 400; font-size: 9pt; color: #4a6785; }
+  td.money { text-align: right; font-size: 9pt; white-space: nowrap; }
+  tr.total td { font-weight: 700; color: #1e3a8a; border-top: 2px solid #1e3a8a; }
+{% endblock %}
+
+{% set _c  = company if company else {} %}
+{% set _fy = fiscal_year if fiscal_year else {} %}
+{% set _ag = ag if ag else {} %}
+{% set _b  = bilan if bilan else {} %}
+{% set _cr = cr if cr else {} %}
+
+{% block content %}
+<h1 class="doc-title">PROCÈS-VERBAL DE L'ASSEMBLÉE GÉNÉRALE ORDINAIRE ANNUELLE</h1>
+
+<p class="pv-identify"><strong>{{ _c.get('name', 'La société') }}</strong>,
+société {{ _c.get('legal_form', 'SAS') }} au capital de {{ _c.get('capital', '—') }} €.</p>
+
+<p><strong>L'an {{ _ag.get('year', 2026) }}, le {{ _ag.get('date', '__ / __ / ____') }}</strong>,
+les associés de la société sus-désignée se sont réunis en assemblée générale ordinaire annuelle
+sur convocation de la présidence, au siège social, à {{ _ag.get('hour', '10h00') }},
+à l'effet de délibérer sur l'ordre du jour suivant :</p>
+<ol>
+  <li>Approbation des comptes de l'exercice clos le {{ _fy.get('end_date', '__') }}</li>
+  <li>Affectation du résultat de l'exercice</li>
+  <li>Conventions réglementées (art. L.225-38 et suivants du code de commerce)</li>
+  <li>Pouvoirs pour l'accomplissement des formalités</li>
+</ol>
+
+<h2 class="section">Première résolution — Approbation des comptes</h2>
+<div class="resolution-body">{{ pv_html_premiere | safe if pv_html_premiere else "L'assemblée générale approuve les comptes annuels de l'exercice clos le " ~ (_fy.get('end_date', '__')) ~ " tels qu'ils ont été présentés : bilan (total actif " ~ (_b.get('total_actif', '__')) ~ " €), compte de résultat faisant apparaître un résultat net de " ~ (_cr.get('resultat', '__')) ~ " €." }}</div>
+
+{# ---- Résultats de l'exercice MIS EN VALEUR ---- #}
+{% set _rnv_raw = (resultat_net | string | replace(' ', '') | replace(',', '.')) %}
+{% set _rnv_digits = _rnv_raw.replace('.', '').replace('-', '').replace('+', '') %}
+{% set _rnv_ok = (_rnv_raw | length > 0) and (_rnv_digits | length > 0) and (_rnv_raw[0] in '0123456789-+') %}
+{% set _rnv = (_rnv_raw | float) if _rnv_ok else 0 %}
+<table class="card">
+  <tr class="colhead"><th>Element financier</th><th class="num">Montant (€)</th></tr>
+  <tr><td class="item">Total du bilan (actif)</td><td class="money">{{ _b.get('total_actif', '0.00') }}</td></tr>
+  <tr><td class="item">Total des produits</td><td class="money">{{ total_produits | default(_cr.get('total_produits', '0.00'), true) }}</td></tr>
+  <tr><td class="item">Capitaux propres</td><td class="money">{{ capitaux_propres | default('0.00', true) }}</td></tr>
+  <tr class="total"><td>Résultat net de l'exercice {{ '(bénéfice)' if _rnv >= 0 else '(perte)' }}</td>
+      <td class="money">{{ resultat_net }}</td></tr>
+</table>
+
+<div class="result-box {{ 'result-positive' if _rnv >= 0 else 'result-negative' }}">
+  <div style="font-size:11pt; font-weight:700; text-transform:uppercase; margin-bottom:6px;">
+    Résultats de l'exercice clos le {{ _fy.get('end_date', '—') }}
+  </div>
+  <div>Résultat net : {{ resultat_net }} € {{ '(bénéfice)' if _rnv >= 0 else '(perte)' }}</div>
+</div>
+
+<h2 class="section">Deuxième résolution — Affectation du résultat</h2>
+<div class="resolution-body">{{ pv_html_deuxieme | safe if pv_html_deuxieme else "L'assemblée décide d'affecter le résultat de l'exercice conformément à la loi et aux statuts." }}</div>
+
+<h2 class="section">Troisième résolution — Conventions réglementées</h2>
+<div class="resolution-body">{{ pv_html_troisieme | safe if pv_html_troisieme else "L'assemblée prend acte qu'aucune convention réglementée au sens de l'article L.225-38 du code de commerce n'a été conclue ou exécutée au cours de l'exercice écoulé." }}</div>
+
+<h2 class="section">Quatrième résolution — Pouvoirs</h2>
+<div class="resolution-body">{{ pv_html_quatrieme | safe if pv_html_quatrieme else "L'assemblée confère tous pouvoirs au porteur d'une copie ou d'un extrait du présent procès-verbal pour accomplir toutes formalités légales de dépôt auprès du greffe du tribunal de commerce." }}</div>
+
+<p><strong>Questions diverses :</strong> {{ _ag.get('questions_diverses', 'aucune.') }}</p>
+
+<p>L'ordre du jour étant épuisé et plus personne ne demandant la parole, la séance est levée à
+{{ _ag.get('end_hour', '11h00') }}. Le présent procès-verbal a été signé par le président de séance.</p>
+
+<div class="signature-zone">
+  <div class="signature-box"><div class="line">Le Président de l'Assemblée<br>{{ _c.get('manager', 'M./Mme ______') }}</div></div>
+</div>
+{% endblock %}
