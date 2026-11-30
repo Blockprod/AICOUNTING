@@ -173,8 +173,24 @@ async def auth_middleware(request: Request, call_next):
 # ---------------------------------------------------------------------------
 # Cycle de vie : base Prisma/SQLite au startup + réhydratation du moteur
 # ---------------------------------------------------------------------------
+def _company_row_to_info(row: dict) -> dict:
+    """Ligne "Company" (base) -> dict au format CompanyInfo (clés présentes
+    uniquement : les valeurs par défaut des documents s'appliquent au reste).
+    Le logo n'est pas stocké en base : il n'est pas restauré."""
+    mapping = {
+        "name": "name", "legal_form": "legalForm", "address": "address",
+        "city": "city", "rcs": "rcs", "siret": "siret",
+        "vat_number": "vatNumber", "manager": "manager",
+    }
+    info = {k: row[col] for k, col in mapping.items() if row.get(col) not in (None, "")}
+    if row.get("capital") is not None:
+        info["capital"] = f"{Decimal(str(row['capital'])):.2f}"
+    return info
+
+
 @app.on_event("startup")
 async def _startup() -> None:
+    global _company_info
     try:
         await init_db()
     except Exception as exc:  # jamais bloquant au démarrage
@@ -182,8 +198,19 @@ async def _startup() -> None:
         return
     # Réhydratation du moteur comptable depuis la base (conservation légale
     # des écritures, art. L.123-22 C. com.) — jamais bloquante non plus.
+    # Mono-société (D13) : on restaure la société active et SEULEMENT son
+    # journal (sinon les écritures d'autres sociétés seraient chargées).
     try:
-        rows = await get_db().load_entries()
+        company = await get_db().get_active_company()
+        if company is not None:
+            _company_info = _company_row_to_info(company)
+            n_companies = await get_db().count_companies()
+            if n_companies > 1:
+                logger.warning(
+                    "%d sociétés en base : seule la société active « %s » est chargée "
+                    "(base peut-être dupliquée par une version antérieure — décision D17)",
+                    n_companies, company.get("name"))
+        rows = await get_db().load_entries(company["id"] if company else None)
         if rows:
             n = get_engine().hydrate(rows)
             logger.info("Engine réhydraté : %d écriture(s) depuis la base", n)
@@ -629,7 +656,7 @@ async def classify(request: ClassifyRequest) -> JSONResponse:
     #   "persisted"     : transactions écrites en base (survivent au redémarrage)
     #   "memory_only"   : échec de persistance, session volatile (mode mémoire)
     try:
-        company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
+        company = await get_db().ensure_company(_company_info or {"name": "MA SOCIETE"})
         await get_db().save_transactions(company["id"], results)
         persistence = "persisted"
     except Exception as exc:
@@ -738,7 +765,7 @@ async def validate_transactions(request: ValidateRequest) -> JSONResponse:
     # exposé dans la réponse via "persistence".
     persistence = "memory_only"
     try:
-        company = await get_db().upsert_company(_company_info or {"name": "MA SOCIETE"})
+        company = await get_db().ensure_company(_company_info or {"name": "MA SOCIETE"})
         await get_db().save_journal_entries(engine.entries, company["id"])
         persistence = "persisted"
     except Exception as exc:

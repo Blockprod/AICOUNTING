@@ -10,8 +10,9 @@ aiosqlite sur une base temporaire :
        crée une 2e société et réenregistre TOUT le journal sous celle-ci ;
     4. redémarrage : load_entries() charge les écritures des deux sociétés.
 
-Attendu : 3 écritures et un solde banque de 420,00. Le test de duplication
-est en xfail strict jusqu'à la correction S2.1.
+Attendu : 3 écritures et un solde banque de 420,00 (corrigé en S2.1 :
+société active restaurée au démarrage, journal filtré par société,
+modèle mono-société — décision D13).
 
 Constat découvert en écrivant ce test (corrigé en S2.0) : upsert_company()
 faisait float(data["capital"]). Un capital vide (valeur par défaut du
@@ -54,7 +55,8 @@ def _tx(id_, date, libelle, debit, credit, compte):
             "debit": debit, "credit": credit, "compte_pcg": compte}
 
 
-def _run_scenario(tmp_path, monkeypatch, company: dict | None = None) -> dict:
+def _run_scenario(tmp_path, monkeypatch, company: dict | None = None,
+                  rename_to: str | None = None) -> dict:
     company = company or {"name": "ACME", "capital": "1000"}
     svc = _fresh_db(tmp_path)
 
@@ -93,6 +95,11 @@ def _run_scenario(tmp_path, monkeypatch, company: dict | None = None) -> dict:
                 await _restart()
                 out["entries_after_restart_1"] = len(main._engine.entries)
 
+                if rename_to:
+                    r = await ac.post("/api/v1/documents/company",
+                                      json={**company, "name": rename_to})
+                    assert r.status_code == 200, r.text
+
                 r = await ac.post("/api/v1/transactions/validate", json={"transactions": [
                     _tx(1, "2025-04-01", "PRLV EDF", 60, 0, "6061"),
                 ]})
@@ -102,6 +109,8 @@ def _run_scenario(tmp_path, monkeypatch, company: dict | None = None) -> dict:
                 out["entries_after_restart_2"] = len(main._engine.entries)
                 out["numeros"] = [e.numero for e in main._engine.entries]
                 out["solde_512"] = main._engine.account_balances().get("512")
+                out["company_after_restart"] = dict(main._company_info)
+                out["nb_companies"] = await svc.count_companies()
         finally:
             await svc.disconnect()
         return out
@@ -122,13 +131,25 @@ def test_premier_redemarrage_rehydrate_le_journal(tmp_path, monkeypatch):
     assert out["entries_after_restart_1"] == 2
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="S2.1 — journal réenregistré sous une 2e société puis chargé deux fois")
 def test_pas_de_duplication_apres_second_redemarrage(tmp_path, monkeypatch):
+    """S2.1 : la société active est restaurée au démarrage ; le journal n'est
+    plus réenregistré sous une 2e société ni chargé deux fois."""
     out = _run_scenario(tmp_path, monkeypatch)
     _require_first_restart_ok(out)
     assert out["entries_after_restart_2"] == 3, out
+    assert out["numeros"] == [1, 2, 3], out
     assert out["solde_512"] == Decimal("420.00"), out
+    assert out["company_after_restart"]["name"] == "ACME", out
+    assert out["nb_companies"] == 1, out
+
+
+def test_renommer_la_societe_ne_cree_pas_de_doublon(tmp_path, monkeypatch):
+    """Renommer la société met à jour la société active (mono-société, D13)."""
+    out = _run_scenario(tmp_path, monkeypatch, rename_to="ACME RENOMMÉE")
+    _require_first_restart_ok(out)
+    assert out["nb_companies"] == 1, out
+    assert out["company_after_restart"]["name"] == "ACME RENOMMÉE", out
+    assert out["entries_after_restart_2"] == 3, out
 
 
 @pytest.mark.parametrize("capital", [
