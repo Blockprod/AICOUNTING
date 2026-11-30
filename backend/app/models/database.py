@@ -144,6 +144,36 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_account ON "Account"(companyId, number);
 """
 
 
+def parse_capital(value: Any) -> Decimal:
+    """Capital social saisi librement -> Decimal.
+
+    Accepte les formats courants : « 1000 », « 1 000.00 », « 1 000,00 »,
+    « 10 000 € », « 1.000,50 ». Vide ou None -> 0. Lève ValueError pour une
+    valeur non numérique (ex. « mille »), à refuser explicitement par l'API.
+    Le séparateur décimal est le DERNIER « . » ou « , » ; l'autre éventuel
+    est un séparateur de milliers.
+    """
+    if value is None:
+        return Decimal("0")
+    if isinstance(value, (int, float, Decimal)):
+        return Decimal(str(value))
+    s = str(value).strip()
+    for ch in (" ", " ", " ", "€", "EUR", "eur"):
+        s = s.replace(ch, "")
+    if not s:
+        return Decimal("0")
+    last = max(s.rfind("."), s.rfind(","))
+    if last != -1:
+        s = s[:last].replace(".", "").replace(",", "") + "." + s[last + 1:]
+    try:
+        d = Decimal(s)
+    except ArithmeticError as exc:
+        raise ValueError(f"Capital non numérique : {value!r}") from exc
+    if not d.is_finite() or d < 0:
+        raise ValueError(f"Capital invalide : {value!r}")
+    return d
+
+
 def _dec(value: Any) -> str:
     """Montant SQLite (REAL/int/str/None) -> chaîne Decimal canonique "123.45".
 
@@ -254,7 +284,8 @@ class DatabaseService:
         await self.execute(
             '''INSERT INTO "Company" (id,name,legalForm,capital,address,city,rcs,siret,vatNumber,manager)
                VALUES (?,?,?,?,?,?,?,?,?,?)''',
-            (cid, data["name"], data.get("legal_form", "SAS"), float(data.get("capital", 0)),
+            (cid, data["name"], data.get("legal_form", "SAS"),
+             float(parse_capital(data.get("capital", 0))),
              data.get("address"), data.get("city"), data.get("rcs"), data.get("siret"),
              data.get("vat_number"), data.get("manager")),
         )

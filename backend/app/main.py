@@ -427,6 +427,21 @@ class CompanyInfo(BaseModel):
     # Chromium — limité à 1 Mo pour éviter les payloads démesurés.
     logo_data_uri: str = ""
 
+    @field_validator("capital")
+    @classmethod
+    def _validate_capital(cls, v: str) -> str:
+        """Refuse un capital non numérique (422) au lieu de laisser la
+        persistance échouer silencieusement ; la saisie est conservée telle
+        quelle pour l'affichage (« 1 000,00 » reste « 1 000,00 »)."""
+        from app.models.database import parse_capital
+        try:
+            parse_capital(v)
+        except ValueError as exc:
+            raise ValueError(
+                "Capital social invalide : saisir un montant, ex. « 1 000,00 »."
+            ) from exc
+        return v
+
     @field_validator("logo_data_uri")
     @classmethod
     def _validate_logo(cls, v: str) -> str:

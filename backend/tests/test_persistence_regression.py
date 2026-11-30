@@ -13,12 +13,11 @@ aiosqlite sur une base temporaire :
 Attendu : 3 écritures et un solde banque de 420,00. Le test de duplication
 est en xfail strict jusqu'à la correction S2.1.
 
-Constat découvert en écrivant ce test : upsert_company() fait
-float(data["capital"]). Un capital vide (valeur par défaut du frontend) ou
-formaté « 1 000.00 » (valeur par défaut de CompanyInfo et exemple affiché par
-le frontend) lève ValueError : la société n'est jamais enregistrée et AUCUNE
-écriture n'est persistée (« memory_only »). Le scénario de duplication utilise
-donc un capital numérique ; le bug du capital a son propre test xfail.
+Constat découvert en écrivant ce test (corrigé en S2.0) : upsert_company()
+faisait float(data["capital"]). Un capital vide (valeur par défaut du
+frontend) ou formaté « 1 000.00 » (valeur par défaut de CompanyInfo) levait
+ValueError : la société n'était jamais enregistrée et AUCUNE écriture n'était
+persistée (« memory_only »). Voir test_persistance_avec_capital_formate.
 
 Les préconditions d'un test xfail échouent via pytest.fail() (et non assert) :
 avec raises=AssertionError, une précondition fausse fait ÉCHOUER le test au lieu
@@ -135,10 +134,43 @@ def test_pas_de_duplication_apres_second_redemarrage(tmp_path, monkeypatch):
 @pytest.mark.parametrize("capital", [
     pytest.param("", id="capital-vide-defaut-frontend"),
     pytest.param("1 000.00", id="capital-defaut-CompanyInfo"),
+    pytest.param("1 000,00", id="capital-virgule"),
+    pytest.param("10 000 €", id="capital-espace-fine-euro"),
 ])
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="nouveau constat — float(capital) lève ValueError dans upsert_company")
-def test_persistance_avec_capital_non_numerique(tmp_path, monkeypatch, capital):
+def test_persistance_avec_capital_formate(tmp_path, monkeypatch, capital):
+    """S2.0 : un capital vide ou formaté ne doit plus bloquer la persistance."""
     out = _run_scenario(tmp_path, monkeypatch, {"name": "ACME", "capital": capital})
     assert out["persistence_1"] == "persisted", out
     assert out["entries_after_restart_1"] == 2, out
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", "0"), (None, "0"), ("1000", "1000"), ("1 000.00", "1000.00"),
+    ("1 000,00", "1000.00"), ("1.000,50", "1000.50"), ("1,000.50", "1000.50"),
+    ("10 000 €", "10000"), (2500, "2500"),
+])
+def test_parse_capital(raw, expected):
+    from app.models.database import parse_capital
+    assert parse_capital(raw) == Decimal(expected)
+
+
+@pytest.mark.parametrize("raw", ["mille", "12abc", "-100"])
+def test_parse_capital_refuse_les_valeurs_invalides(raw):
+    from app.models.database import parse_capital
+    with pytest.raises(ValueError):
+        parse_capital(raw)
+
+
+def test_api_refuse_un_capital_non_numerique(monkeypatch):
+    """Refus explicite (422) plutôt qu'un échec silencieux de persistance."""
+    monkeypatch.setattr(main, "API_TOKEN", "")
+
+    async def _post():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await ac.post("/api/v1/documents/company",
+                                 json={"name": "ACME", "capital": "mille euros"})
+
+    r = asyncio.run(_post())
+    assert r.status_code == 422
+    assert "Capital social invalide" in r.text
