@@ -42,14 +42,17 @@ def _engine(entries: list[tuple[str, list[tuple[str, str, str]]]]) -> Accounting
 # Scénarios (repris de l'audit), avec les valeurs comptables ATTENDUES
 # ---------------------------------------------------------------------------
 # Vente 1 000 HT + TVA 200 ; achat 500 HT + TVA 100.
-# Bilan attendu : banque 600 à l'actif ; résultat 500 + TVA à payer 100 au passif.
+# Sans écriture de liquidation de la TVA (hors périmètre, décision D3), les
+# comptes 44566 (débiteur) et 44571 (créditeur) ne se compensent pas :
+# actif = banque 600 + TVA déductible 100 = 700 ;
+# passif = résultat 500 + TVA collectée 200 = 700.
 VENTE_ACHAT = {
     "entries": [
         ("2025-03-01", [("512", "D", "1200"), ("706", "C", "1000"), ("44571", "C", "200")]),
         ("2025-03-02", [("607", "D", "500"), ("44566", "D", "100"), ("512", "C", "600")]),
     ],
     "resultat": D("500.00"),
-    "total_bilan": D("600.00"),
+    "total_bilan": D("700.00"),
 }
 
 # Vente 1 000 ; IS 150 (695/444) ; RRR obtenus 50 (609) ; immobilisation 1 200
@@ -154,15 +157,7 @@ def _is_equity(poste: str) -> bool:
     return any(k in p for k in _RESULT_OR_EQUITY)
 
 
-@pytest.mark.parametrize("name", [
-    "capital_achat",
-    pytest.param("vente_achat", marks=_xfail(
-        "S1.2", "comptes 44x agrégés à l'actif ET au passif")),
-    pytest.param("is_rrr_immo", marks=_xfail(
-        "S1.2", "28x ajouté à l'actif, découvert laissé à l'actif, 401 débiteur au passif")),
-    pytest.param("capital_immo", marks=_xfail(
-        "S1.2", "amortissement 28x ajouté à l'actif via abs()")),
-])
+@pytest.mark.parametrize("name", list(ALL))
 def test_bilan_totaux_exacts(name):
     bilan = generate_balance_sheet(_engine(ALL[name]["entries"]))
     attendu = ALL[name]["total_bilan"]
@@ -170,14 +165,7 @@ def test_bilan_totaux_exacts(name):
     assert D(bilan["total_passif"]) == attendu
 
 
-@pytest.mark.parametrize("name", [
-    "capital_achat",
-    "capital_immo",
-    pytest.param("vente_achat", marks=_xfail(
-        "S1.2", "poste « Autres créances » négatif (44571 créditeur à l'actif)")),
-    pytest.param("is_rrr_immo", marks=_xfail(
-        "S1.2", "banque créditrice laissée à l'actif en négatif")),
-])
+@pytest.mark.parametrize("name", list(ALL))
 def test_aucun_poste_negatif_hors_capitaux_propres(name):
     """Un compte n'apparaît que du côté indiqué par le sens de son solde :
     aucun poste d'actif ni de dette ne peut donc être négatif."""
@@ -189,7 +177,6 @@ def test_aucun_poste_negatif_hors_capitaux_propres(name):
             assert D(r["montant"]) >= 0, r
 
 
-@_xfail("S1.2", "l'amortissement 28183 est ajouté à l'actif au lieu d'être déduit")
 def test_amortissement_deduit_de_l_actif():
     eng = _engine(CAPITAL_IMMO["entries"])
     bilan = generate_balance_sheet(eng)
@@ -203,15 +190,7 @@ def test_amortissement_deduit_de_l_actif():
 # ---------------------------------------------------------------------------
 # 4. Équilibre honnête : pas de ligne d'ajustement
 # ---------------------------------------------------------------------------
-@pytest.mark.parametrize("name", [
-    "capital_achat",
-    pytest.param("vente_achat", marks=_xfail(
-        "S1.2", "le double comptage 44x est absorbé par « Écart de report »")),
-    pytest.param("is_rrr_immo", marks=_xfail(
-        "S1.2", "les erreurs de classement sont absorbées par « Écart de report »")),
-    pytest.param("capital_immo", marks=_xfail(
-        "S1.2", "l'amortissement mal classé est absorbé par « Écart de report »")),
-])
+@pytest.mark.parametrize("name", list(ALL))
 def test_pas_de_ligne_d_ajustement(name):
     bilan = generate_balance_sheet(_engine(ALL[name]["entries"]))
     postes = [r["poste"].lower() for r in bilan["passif"]]

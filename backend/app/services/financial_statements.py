@@ -25,26 +25,103 @@ from app.services.accounting_engine import AccountingEngine, ZERO, q2
 logger = logging.getLogger("aiccounting.statements")
 
 # ---------------------------------------------------------------------------
-# Postes standards du BILAN (agrégations par préfixe de comptes)
+# Postes du BILAN (ordre d'affichage)
 # ---------------------------------------------------------------------------
-ACTIF_POSTS: list[tuple[str, tuple[str, ...]]] = [
-    ("Immobilisations incorporelles", ("20",)),
-    ("Immobilisations corporelles",   ("21",)),
-    ("Immobilisations financières",   ("26", "27", "28")),
-    ("Stocks et en-cours",            ("3",)),
-    ("Créances clients",              ("41",)),
-    ("Autres créances",               ("409", "42", "43", "44", "46", "48")),
-    ("Disponibilités (banque, caisse)", ("51", "53", "54", "58")),
+# Chaque compte des classes 1 à 5 est repris UNE seule fois, du côté indiqué
+# par la nature du compte et, pour les comptes de tiers et de trésorerie, par
+# le SENS de son solde (principe de non-compensation). Les amortissements et
+# dépréciations (28, 29, 39, 49, 59) viennent en diminution de l'actif
+# correspondant. Libellés provisoires : modèle définitif = décision D6.
+IMMO_INCORPORELLES = "Immobilisations incorporelles"
+IMMO_CORPORELLES = "Immobilisations corporelles"
+IMMO_FINANCIERES = "Immobilisations financières"
+STOCKS = "Stocks et en-cours"
+CREANCES_CLIENTS = "Créances clients"
+AUTRES_CREANCES = "Autres créances"
+VMP = "Valeurs mobilières de placement"
+DISPONIBILITES = "Disponibilités (banque, caisse)"
+CHARGES_CONSTATEES_AVANCE = "Charges constatées d'avance"
+
+CAPITAL_RESERVES = "Capital et réserves"
+PROVISIONS = "Provisions"
+EMPRUNTS = "Dettes emprunts et financements"
+CONCOURS_BANCAIRES = "Concours bancaires courants"
+DETTES_FOURNISSEURS = "Dettes fournisseurs"
+DETTES_FISCALES_SOCIALES = "Dettes fiscales et sociales"
+AUTRES_DETTES = "Autres dettes"
+PRODUITS_CONSTATES_AVANCE = "Produits constatés d'avance"
+
+ACTIF_ORDER: list[str] = [
+    IMMO_INCORPORELLES, IMMO_CORPORELLES, IMMO_FINANCIERES, STOCKS,
+    CREANCES_CLIENTS, AUTRES_CREANCES, VMP, DISPONIBILITES, CHARGES_CONSTATEES_AVANCE,
+]
+PASSIF_ORDER: list[str] = [
+    CAPITAL_RESERVES, PROVISIONS, EMPRUNTS, CONCOURS_BANCAIRES, DETTES_FOURNISSEURS,
+    DETTES_FISCALES_SOCIALES, AUTRES_DETTES, PRODUITS_CONSTATES_AVANCE,
 ]
 
-PASSIF_POSTS: list[tuple[str, tuple[str, ...]]] = [
-    ("Capital et réserves",           ("10", "11", "101", "106")),
-    ("Dettes emprunts et financements", ("16", "17")),
-    ("Provisions",                    ("15", "14", "29", "39", "49")),
-    ("Dettes fournisseurs",           ("40",)),
-    ("Dettes fiscales et sociales",   ("42", "43", "44")),
-    ("Autres dettes",                 ("46", "487", "48")),
+# Comptes correcteurs d'actif -> poste diminué (préfixe le plus long d'abord).
+_CONTRA_ASSETS: list[tuple[str, str]] = [
+    ("280", IMMO_INCORPORELLES), ("290", IMMO_INCORPORELLES),
+    ("296", IMMO_FINANCIERES), ("297", IMMO_FINANCIERES),
+    ("491", CREANCES_CLIENTS),
+    ("28", IMMO_CORPORELLES), ("29", IMMO_CORPORELLES),
+    ("39", STOCKS), ("49", AUTRES_CREANCES), ("59", VMP),
 ]
+
+ACTIF, AMORT, PASSIF = "actif", "amort", "passif"
+
+
+def _bilan_poste(compte: str, solde: Decimal) -> Optional[tuple[str, str]]:
+    """Classe un compte de bilan : (côté, poste), côté ∈ {actif, amort, passif}.
+
+    Retourne None pour un compte qu'aucun poste ne reprend (classes 6 à 9 ou
+    numéro non reconnu) : il n'est PAS réparti arbitrairement.
+    """
+    c1, c2 = compte[:1], compte[:2]
+    debiteur = solde >= ZERO
+    for prefix, poste in _CONTRA_ASSETS:
+        if compte.startswith(prefix):
+            return AMORT, poste
+    if c1 == "1":
+        if c2 in ("10", "11", "12", "13"):
+            return PASSIF, CAPITAL_RESERVES
+        if c2 in ("14", "15"):
+            return PASSIF, PROVISIONS
+        if c2 in ("16", "17", "18"):
+            return PASSIF, EMPRUNTS
+        return None
+    if c1 == "2":
+        if c2 == "20":
+            return ACTIF, IMMO_INCORPORELLES
+        if c2 in ("21", "22", "23"):
+            return ACTIF, IMMO_CORPORELLES
+        if c2 in ("26", "27"):
+            return ACTIF, IMMO_FINANCIERES
+        return None
+    if c1 == "3":
+        return ACTIF, STOCKS
+    if c1 == "4":
+        if compte.startswith("486"):
+            return (ACTIF, CHARGES_CONSTATEES_AVANCE) if debiteur else (PASSIF, AUTRES_DETTES)
+        if compte.startswith("487"):
+            return (ACTIF, AUTRES_CREANCES) if debiteur else (PASSIF, PRODUITS_CONSTATES_AVANCE)
+        if c2 == "40":
+            return (ACTIF, AUTRES_CREANCES) if debiteur else (PASSIF, DETTES_FOURNISSEURS)
+        if c2 == "41":
+            return (ACTIF, CREANCES_CLIENTS) if debiteur else (PASSIF, AUTRES_DETTES)
+        if c2 in ("42", "43", "44"):
+            return (ACTIF, AUTRES_CREANCES) if debiteur else (PASSIF, DETTES_FISCALES_SOCIALES)
+        if c2 in ("45", "46", "47", "48"):
+            return (ACTIF, AUTRES_CREANCES) if debiteur else (PASSIF, AUTRES_DETTES)
+        return None
+    if c1 == "5":
+        if c2 == "50":
+            return ACTIF, VMP
+        if c2 in ("51", "52", "53", "54", "58"):
+            return (ACTIF, DISPONIBILITES) if debiteur else (PASSIF, CONCOURS_BANCAIRES)
+        return None
+    return None
 
 # Postes du COMPTE DE RÉSULTAT
 CHARGES_POSTS: list[tuple[str, tuple[str, ...]]] = [
@@ -126,35 +203,44 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
     # Résultat net : source unique partagée avec le compte de résultat
     resultat = compute_result(balances)
 
+    brut: dict[str, Decimal] = {p: ZERO for p in ACTIF_ORDER}
+    amort: dict[str, Decimal] = {p: ZERO for p in ACTIF_ORDER}
+    passif: dict[str, Decimal] = {p: ZERO for p in PASSIF_ORDER}
+    comptes_non_repris: list[str] = []
+    for compte, solde in sorted(balances.items()):
+        if solde == ZERO or compte[:1] in ("6", "7"):
+            continue
+        classement = _bilan_poste(compte, solde)
+        if classement is None:
+            comptes_non_repris.append(compte)
+            continue
+        cote, poste = classement
+        if cote == ACTIF:
+            brut[poste] += solde
+        elif cote == AMORT:
+            amort[poste] += -solde      # solde créditeur -> montant positif déduit
+        else:
+            passif[poste] += -solde     # passif = solde créditeur affiché en positif
+    if comptes_non_repris:
+        logger.warning("Comptes non repris au bilan : %s", ", ".join(comptes_non_repris))
+
     actif_rows = []
     total_actif = ZERO
-    for poste, prefixes in ACTIF_POSTS:
-        # Solde naturel positif = actif ; on exclut les classes 6/7 (CR)
-        val = ZERO
-        for compte, solde in balances.items():
-            if compte[0] in "67":
-                continue
-            if any(compte.startswith(p) for p in prefixes):
-                # Pour les comptes d'actif : solde débiteur positif
-                if poste.startswith("Immobilisations"):
-                    val += abs(solde) if solde != ZERO else ZERO
-                else:
-                    val += solde
-        val = q2(val)
-        if val != ZERO:
-            actif_rows.append({"poste": poste, "brut": _fmt(abs(val)), "net": _fmt(val)})
-            total_actif += val
+    for poste in ACTIF_ORDER:
+        b, a = q2(brut[poste]), q2(amort[poste])
+        if b == ZERO and a == ZERO:
+            continue
+        net = q2(b - a)
+        row = {"poste": poste, "brut": _fmt(b), "net": _fmt(net)}
+        if a != ZERO:
+            row["amortissement"] = _fmt(a)
+        actif_rows.append(row)
+        total_actif += net
 
     passif_rows = []
     total_passif = ZERO
-    for poste, prefixes in PASSIF_POSTS:
-        val = ZERO
-        for compte, solde in balances.items():
-            if compte[0] in "67":
-                continue
-            if any(compte.startswith(p) for p in prefixes):
-                val += -solde          # passif = solde créditeur (négatif naturel -> positif affiché)
-        val = q2(val)
+    for poste in PASSIF_ORDER:
+        val = q2(passif[poste])
         if val != ZERO:
             passif_rows.append({"poste": poste, "montant": _fmt(val)})
             total_passif += val
@@ -187,6 +273,7 @@ def generate_balance_sheet(engine: Optional[AccountingEngine] = None, **kwargs) 
         "total_actif": _fmt(total_actif),
         "total_passif": _fmt(total_passif),
         "equilibre": equilibre,
+        "comptes_non_repris": comptes_non_repris,
     }
 
 

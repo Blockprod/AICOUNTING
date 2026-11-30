@@ -1,8 +1,8 @@
 {
   "actif": [
     {
-      "brut": "1159.78",
-      "net": "1159.78",
+      "brut": "1367.28",
+      "net": "1367.28",
       "poste": "Autres créances"
     },
     {
@@ -11,6 +11,7 @@
       "poste": "Disponibilités (banque, caisse)"
     }
   ],
+  "comptes_non_repris": [],
   "equilibre": true,
   "passif": [
     {
@@ -18,19 +19,15 @@
       "poste": "Capital et réserves"
     },
     {
-      "montant": "-1159.78",
+      "montant": "207.50",
       "poste": "Dettes fiscales et sociales"
     },
     {
       "montant": "-1298.95",
       "poste": "Résultat de l'exercice (perte)"
-    },
-    {
-      "montant": "1159.78",
-      "poste": "Écart de report (écritures d'inventaire à passer)"
     }
   ],
   "resultat_net": "-1298.95",
-  "total_actif": "3701.05",
-  "total_passif": "3701.05"
+  "total_actif": "3908.55",
+  "total_passif": "3908.55"
 }
