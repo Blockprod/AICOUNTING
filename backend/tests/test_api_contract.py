@@ -74,6 +74,21 @@ def test_reponse_validate_respecte_le_contrat_frontend(monkeypatch):
         assert set(err) == set(_ts_required_keys("ValidationErrorItem"))
 
 
+def test_reponse_upload_respecte_le_contrat_frontend(monkeypatch):
+    monkeypatch.setattr(main, "API_TOKEN", "")
+    csv = "Date;Libellé;Débit;Crédit\n01/03/2025;CB AMAZON;120,00;\n".encode("utf-8")
+
+    async def _post():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            return await ac.post("/api/v1/upload-csv",
+                                 files={"file": ("r.csv", csv, "text/csv")})
+
+    body = asyncio.run(_post()).json()
+    missing = _ts_required_keys("UploadCSVResponse") - body.keys()
+    assert not missing, f"clés attendues par le frontend absentes : {missing}"
+
+
 def test_rejets_du_moteur_detailles(monkeypatch):
     body = _post_validate(monkeypatch, MIXED_PAYLOAD).json()
     assert body["entries_created"] == 1

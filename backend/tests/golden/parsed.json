@@ -74,10 +74,10 @@
   {
     "credit": 0.0,
     "date": "2025-01-28",
-    "debit": 1.23,
+    "debit": 1234.56,
     "id": 10,
     "libelle": "ACHAT MATERIEL INFORMATIQUE",
-    "montant": -1.23
+    "montant": -1234.56
   },
   {
     "credit": 20.0,

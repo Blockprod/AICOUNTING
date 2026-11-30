@@ -261,27 +261,62 @@ def _normalize_header(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name)
 
 
-def _parse_amount(value: Any) -> float:
-    """Convertit un montant 'français' ("1 234,56", "-1.234,56 €", "(12,30)") en float."""
+AMBIGUOUS_SEPARATOR = (
+    "séparateur ambigu (décimales ou milliers ?) — lu comme séparateur décimal"
+)
+UNREADABLE_AMOUNT = "montant illisible — lu comme 0"
+
+
+def _parse_amount_detail(value: Any) -> tuple[float, Optional[str]]:
+    """Convertit un montant ("1 234,56", "1,234.56", "-1.234,56 €", "(12,30)")
+    en float et retourne aussi un avertissement éventuel (None si aucun).
+
+    Règles :
+      - « . » ET « , » présents : le DERNIER est le séparateur décimal ;
+      - un seul type de séparateur répété (« 1.234.567 ») : milliers ;
+      - un seul séparateur suivi d'exactement 3 chiffres (« 1.234 », « 1,234 »)
+        est ambigu : lu comme décimal (comportement historique) + avertissement ;
+      - valeur illisible : 0.0 + avertissement (jamais d'erreur silencieuse).
+    """
     if value is None or (isinstance(value, float) and pd.isna(value)):
-        return 0.0
+        return 0.0, None
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value), None
     s = str(value).strip()
     if not s or s.lower() in ("nan", "none", "-"):
-        return 0.0
+        return 0.0, None
     s = unicodedata.normalize("NFKD", s).replace("€", "").replace("EUR", "", 1)
     s = re.sub(r"[^\d,.\-()]", "", s)
     neg = s.startswith("(") and s.endswith(")")
-    s = s.strip("()").replace(" ", "")
-    if "," in s:
-        s = s.replace(".", "").replace(",", ".")
+    s = s.strip("()")
+    warning: Optional[str] = None
+    if "." in s and "," in s:
+        dec = "." if s.rfind(".") > s.rfind(",") else ","
+        thousands = "," if dec == "." else "."
+        s = s.replace(thousands, "").replace(dec, ".")
+    elif "." in s or "," in s:
+        sep = "," if "," in s else "."
+        parts = s.split(sep)
+        if len(parts) > 2:
+            if not all(len(p) == 3 for p in parts[1:]):
+                logger.warning("Montant non parsé : %r -> 0.0", value)
+                return 0.0, UNREADABLE_AMOUNT
+            s = "".join(parts)
+        else:
+            if len(parts[1]) == 3 and parts[0].lstrip("-") not in ("", "0"):
+                warning = AMBIGUOUS_SEPARATOR
+            s = parts[0] + "." + parts[1]
     try:
         amount = float(s) if s else 0.0
     except ValueError:
         logger.warning("Montant non parsé : %r -> 0.0", value)
-        return 0.0
-    return -amount if neg else amount
+        return 0.0, UNREADABLE_AMOUNT
+    return (-amount if neg else amount), warning
+
+
+def _parse_amount(value: Any) -> float:
+    """Montant seul (sans avertissement) — voir _parse_amount_detail."""
+    return _parse_amount_detail(value)[0]
 
 
 def _parse_dates(series: pd.Series) -> pd.Series:
@@ -291,13 +326,20 @@ def _parse_dates(series: pd.Series) -> pd.Series:
     return parsed
 
 
-def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
+def parse_bank_csv(content: bytes, filename: str = "<memory>",
+                   warnings: Optional[list[str]] = None) -> list[dict]:
     """
     Parse un contenu CSV bancaire (UTF-8 / Latin-1, délimiteur auto-détecté)
     et retourne une liste de transactions normalisées :
         {id, date, libelle, debit, credit, montant}
     Lève ValueError si le format est invalide/incomplet.
+
+    `warnings` (optionnel) reçoit les anomalies NON bloquantes, par ligne :
+    dates illisibles (ligne ignorée), montants illisibles ou ambigus. Les
+    numéros de ligne comptent l'en-tête comme ligne 1 (lignes vides ignorées).
     """
+    if warnings is None:
+        warnings = []
     text: Optional[str] = None
     for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
@@ -339,16 +381,27 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
         )
     df = df.rename(columns=rename)
 
+    raw_dates = df["date"].copy()
     df["date"] = _parse_dates(df["date"])
     bad_dates = int(df["date"].isna().sum())
     if bad_dates == len(df):
         raise ValueError("Aucune date valide détectée dans la colonne 'Date'.")
     if bad_dates:
+        for idx in df.index[df["date"].isna()]:
+            warnings.append(
+                f"Ligne {int(idx) + 2} : date illisible « {raw_dates[idx]} » — ligne ignorée."
+            )
         df = df.dropna(subset=["date"])
 
     df["libelle"] = df["libelle"].fillna("").astype(str).str.strip()
-    df["debit"] = df["debit"].map(_parse_amount).abs()
-    df["credit"] = df["credit"].map(_parse_amount).abs()
+    for col, label in (("debit", "Débit"), ("credit", "Crédit")):
+        parsed = {}
+        for idx, raw in df[col].items():
+            amount, warn = _parse_amount_detail(raw)
+            parsed[idx] = amount
+            if warn:
+                warnings.append(f"Ligne {int(idx) + 2}, {label} « {raw} » : {warn}.")
+        df[col] = pd.Series(parsed, dtype="float64").abs()
     df = df.sort_values("date").reset_index(drop=True)
 
     transactions: list[dict] = []
@@ -363,7 +416,8 @@ def parse_bank_csv(content: bytes, filename: str = "<memory>") -> list[dict]:
                 "montant": round(float(row["credit"] - row["debit"]), 2),
             }
         )
-    logger.info("CSV '%s' : %d transaction(s) normalisée(s)", filename, len(transactions))
+    logger.info("CSV '%s' : %d transaction(s) normalisée(s), %d avertissement(s)",
+                filename, len(transactions), len(warnings))
     return transactions
 
 
@@ -392,6 +446,9 @@ class UploadCSVResponse(BaseModel):
     total_credit: float
     solde: float
     transactions: list[Transaction]
+    # Anomalies non bloquantes du parsing (dates illisibles -> lignes ignorées,
+    # montants illisibles ou ambigus), à afficher à l'utilisateur.
+    warnings: list[str] = Field(default_factory=list)
 
 
 class ClassifyRequest(BaseModel):
@@ -592,9 +649,12 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
     if not content.strip():
         raise HTTPException(status_code=400, detail="Le fichier est vide.")
 
+    parse_warnings: list[str] = []
     try:
         # P1 #8 : parsing CPU-bound (pandas) hors de l'event loop.
-        transactions = await anyio.to_thread.run_sync(parse_bank_csv, content, safe_name)
+        transactions = await anyio.to_thread.run_sync(
+            lambda: parse_bank_csv(content, safe_name, parse_warnings)
+        )
     except ValueError as exc:
         # Message d'entrée utilisateur attendu (colonnes manquantes, encodage…)
         raise HTTPException(status_code=422, detail=str(exc))
@@ -612,6 +672,7 @@ async def upload_csv(file: UploadFile = File(...)) -> UploadCSVResponse:
         total_credit=round(sum(t["credit"] for t in transactions), 2),
         solde=round(sum(t["montant"] for t in transactions), 2),
         transactions=[Transaction(**t) for t in transactions],
+        warnings=parse_warnings,
     )
 
 

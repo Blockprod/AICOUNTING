@@ -72,7 +72,8 @@ def _dump(value) -> str:
 
 @pytest.fixture(scope="module")
 def outputs() -> dict[str, object]:
-    parsed = parse_bank_csv(CSV_FIXTURE.encode("utf-8"), "golden.csv")
+    parse_warnings: list[str] = []
+    parsed = parse_bank_csv(CSV_FIXTURE.encode("utf-8"), "golden.csv", parse_warnings)
     classified = []
     for tx in parsed:
         r = classify_by_rules(tx["libelle"], tx["montant"])
@@ -84,6 +85,7 @@ def outputs() -> dict[str, object]:
     fec_text = FECGenerator(journal_code="BQ", journal_lib="Banque").generate(engine)
     return {
         "parsed": parsed,
+        "parse_warnings": parse_warnings,
         "classified": [
             {k: t[k] for k in ("id", "libelle", "montant", "compte_pcg", "confidence")}
             for t in classified
@@ -103,7 +105,7 @@ def outputs() -> dict[str, object]:
     }
 
 
-NAMES = ["parsed", "classified", "entries", "import_stats", "balance",
+NAMES = ["parsed", "parse_warnings", "classified", "entries", "import_stats", "balance",
          "bilan", "compte_resultat", "fec"]
 
 

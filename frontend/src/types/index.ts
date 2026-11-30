@@ -21,6 +21,8 @@ export interface UploadCSVResponse {
   total_credit: number;
   solde: number;
   transactions: RawTransaction[];
+  /** Anomalies non bloquantes (lignes ignorées, montants illisibles ou ambigus). */
+  warnings: string[];
 }
 
 /** Statuts de validation d'une ligne */

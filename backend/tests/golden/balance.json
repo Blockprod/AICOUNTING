@@ -21,8 +21,8 @@
       "compte": "44566",
       "credit_solde": "0.00",
       "credit_total": "0.00",
-      "debit_solde": "117.28",
-      "debit_total": "117.28",
+      "debit_solde": "322.84",
+      "debit_total": "322.84",
       "libelle": "TVA déductible sur autres biens et services"
     },
     {
@@ -36,8 +36,8 @@
     {
       "compte": "512",
       "credit_solde": "0.00",
-      "credit_total": "1603.73",
-      "debit_solde": "4641.27",
+      "credit_total": "2837.06",
+      "debit_solde": "3407.94",
       "debit_total": "6245.00",
       "libelle": "Banque"
     },
@@ -45,8 +45,8 @@
       "compte": "607",
       "credit_solde": "0.00",
       "credit_total": "37.50",
-      "debit_solde": "88.53",
-      "debit_total": "126.03",
+      "debit_solde": "1116.30",
+      "debit_total": "1153.80",
       "libelle": "Achats de marchandises"
     },
     {
@@ -82,8 +82,8 @@
       "libelle": "Ventes de marchandises"
     }
   ],
-  "total_credit": "7848.73",
+  "total_credit": "9082.06",
   "total_credit_solde": "6207.50",
-  "total_debit": "7848.73",
+  "total_debit": "9082.06",
   "total_debit_solde": "6207.50"
 }
