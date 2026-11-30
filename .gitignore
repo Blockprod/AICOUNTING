@@ -1,9 +1,11 @@
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*$py.class
 venv/
 .venv/
 env/
-*.db
-*.sqlite
-*.sqlite3
+ENV/
+.vscode/
+.idea/
+*.swp
+*.swo
